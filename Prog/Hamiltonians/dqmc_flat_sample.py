@@ -18,6 +18,7 @@ Usage
   python3 dqmc_flat_sample.py --model square     --L  4 --U 4 --beta 2 --dtau 0.1
   python3 dqmc_flat_sample.py --model kagome_nn  --channel spin_real  --L1 3 --U 4 --beta 2 --dtau 0.1
   python3 dqmc_flat_sample.py --model kagome_nn  --channel spin_imag  --L1 3 --U 4 --beta 2 --dtau 0.1
+  python3 dqmc_flat_sample.py --model decorated_graphene --channel spin_real --L1 3 --V 1.4 --U 4 --beta 2 --dtau 0.1
 
 Channels
 --------
@@ -454,6 +455,104 @@ def kagome_model(L1: int, t: float, t2: float, U: float, dtau: float,
                      name=f"Kagome NN{t2_str} [{channel}] L1={L1} t={t} U={U}")
 
 
+def _build_HK_decorated_graphene(L1: int, t: float, V: float) -> np.ndarray:
+    """Decorated-graphene one-spin kinetic matrix (arXiv:2503.03700).
+
+    Honeycomb A-B nearest-neighbor bonds, real amplitude t, plus an on-site
+    (same-cell, zero-displacement) A-X hybridization, real amplitude V.
+    B and X never couple directly, so the graph stays bipartite with
+    coloring {A} vs {B, X} -- same bipartite structure as plain honeycomb,
+    since X is a pendant vertex and cannot appear in any cycle.
+
+    Real, symmetric matrix (h_K* = h_K, unlike kagome's h_K* = -h_K).
+    Spin-independent: the model builder stacks diag(h1, h1) for up/down.
+
+    Orbital layout per unit cell I: (A, B, X) = (I*3+0, I*3+1, I*3+2).
+    Matches CLAUDE.local.md "Decorated Graphene Model" real-space Hamiltonian.
+    """
+    Ncell = L1 * L1
+    N     = Ncell * 3
+    H     = np.zeros((N, N))
+
+    for nx in range(L1):
+        for ny in range(L1):
+            I = nx * L1 + ny
+            iA, iB, iX = I*3+0, I*3+1, I*3+2
+
+            Jp2 = nx * L1 + (ny + 1) % L1        # cell shifted by +a2
+            Jm1 = ((nx - 1) % L1) * L1 + ny      # cell shifted by -a1
+
+            jBp2 = Jp2*3 + 1
+            jBm1 = Jm1*3 + 1
+
+            # A-B bonds: 3 NN, real amplitude t
+            H[iA, iB]   -= t; H[iB, iA]   -= t    # bond 1: same cell
+            H[iA, jBp2] -= t; H[jBp2, iA] -= t    # bond 2: B at cell +a2
+            H[iA, jBm1] -= t; H[jBm1, iA] -= t    # bond 3: B at cell -a1
+
+            # A-X on-site hybridization: real amplitude V
+            H[iA, iX] -= V; H[iX, iA] -= V
+
+    return H
+
+
+def decorated_graphene_model(L1: int, t: float, V: float, U: float, dtau: float,
+                             channel: str = "spin_real") -> ModelSpec:
+    """Decorated graphene model: honeycomb A-B (t) + on-site A-X (V), local U
+    on all three orbitals (A, B, X), selectable HS channel.
+
+    Bipartite (colors {A} vs {B,X}) with real hopping => the spin_real
+    (Hirsch) channel is expected to be sign-free by the standard
+    bipartite/real-h_K factorization argument (no need for Zhang's
+    T-invariance theorem here, unlike kagome's complex flux hopping).
+    """
+    h1    = _build_HK_decorated_graphene(L1, t, V)
+    Ncell = L1 * L1
+    N1    = Ncell * 3
+
+    residual = np.linalg.norm(h1 - h1.T, "fro") / h1.shape[0]
+    if residual > 1e-12:
+        raise RuntimeError(f"h_K not symmetric (residual {residual:.2e})")
+
+    h_K = np.block([[h1, np.zeros((N1, N1))],
+                    [np.zeros((N1, N1)), h1]])
+
+    if channel == "charge":
+        g = _hs_coupling_charge(U, dtau)
+        def make_site(i_up, i_dn, _g=g):
+            return HSSite(
+                orbital_indices = np.array([i_up, i_dn]),
+                coupling_g      = 1j * _g,
+                field_values    = np.array([-1.0, 1.0]),
+                log_bosonic     = lambda phi, __g=_g: -1j * __g * phi,
+            )
+    elif channel == "spin_real":
+        lam = _hs_coupling_spin_real(U, dtau)
+        def make_site(i_up, i_dn, _l=lam):
+            return HSSite(
+                orbital_indices = np.array([i_up, i_dn]),
+                coupling_g      = np.array([+_l, -_l]),
+                field_values    = np.array([-1.0, 1.0]),
+                log_bosonic     = lambda phi: 0.0,
+            )
+    elif channel == "spin_imag":
+        g_s = _hs_coupling_spin_imag(U, dtau)
+        def make_site(i_up, i_dn, _g=g_s):
+            return HSSite(
+                orbital_indices = np.array([i_up, i_dn]),
+                coupling_g      = np.array([+1j*_g, -1j*_g]),
+                field_values    = np.array([-1.0, 1.0]),
+                log_bosonic     = lambda phi: 0.0,
+            )
+    else:
+        raise ValueError(f"Unknown channel '{channel}'. Choose: charge, spin_real, spin_imag")
+
+    hs_sites = [make_site(i, i + N1) for i in range(N1)]
+
+    return ModelSpec(h_K=h_K, hs_sites=hs_sites,
+                     name=f"DecoratedGraphene [{channel}] L1={L1} t={t} V={V} U={U}")
+
+
 def square_model(L: int, t: float, U: float, dtau: float) -> ModelSpec:
     """Square-lattice Hubbard model, spin decoupled (N_FL=2 style).
 
@@ -500,17 +599,19 @@ def square_model(L: int, t: float, U: float, dtau: float) -> ModelSpec:
 def parse_args():
     p = argparse.ArgumentParser(description="DQMC flat-measure sign sampler")
     p.add_argument("--model",   default="kagome_nn",
-                   choices=["kagome_nn", "kagome_nnn", "square"])
+                   choices=["kagome_nn", "kagome_nnn", "square", "decorated_graphene"])
     p.add_argument("--channel", default="charge",
                    choices=["charge", "spin_real", "spin_imag"],
                    help="HS decoupling channel (see module docstring)")
     p.add_argument("--L1",     type=int,   default=3,
-                   help="Kagome linear size (unit cells per side)")
+                   help="Kagome/decorated-graphene linear size (unit cells per side)")
     p.add_argument("--L",      type=int,   default=4,
                    help="Square lattice linear size")
     p.add_argument("--t",      type=float, default=1.0)
     p.add_argument("--t2",     type=float, default=0.3,
                    help="NNN-1 sigma_x hopping (kagome_nnn only)")
+    p.add_argument("--V",      type=float, default=1.4,
+                   help="A-X hybridization (decorated_graphene only)")
     p.add_argument("--U",      type=float, default=4.0)
     p.add_argument("--beta",   type=float, default=2.0,
                    help="Inverse temperature")
@@ -530,6 +631,8 @@ def main():
         model = kagome_nn_model(args.L1, args.t, args.U, args.dtau, args.channel)
     elif args.model == "kagome_nnn":
         model = kagome_nnn_model(args.L1, args.t, args.t2, args.U, args.dtau, args.channel)
+    elif args.model == "decorated_graphene":
+        model = decorated_graphene_model(args.L1, args.t, args.V, args.U, args.dtau, args.channel)
     else:
         model = square_model(args.L, args.t, args.U, args.dtau)
 
