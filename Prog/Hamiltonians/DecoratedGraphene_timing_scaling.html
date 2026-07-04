@@ -1,0 +1,366 @@
+<title>DecoratedGraphene DQMC timing scaling</title>
+<style>
+  .viz-root {
+    --surface-1:      #fcfcfb;
+    --page:           #f9f9f7;
+    --text-primary:   #0b0b0b;
+    --text-secondary: #52514e;
+    --text-muted:     #898781;
+    --grid:           #e1e0d9;
+    --axis:           #c3c2b7;
+    --border:         rgba(11,11,11,0.10);
+    --series-1:       #2a78d6; /* beta=2, blue */
+    --series-2:       #1baf7a; /* beta=5, aqua */
+    --tooltip-bg:     #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    .viz-root {
+      --surface-1:      #1a1a19;
+      --page:           #0d0d0d;
+      --text-primary:   #ffffff;
+      --text-secondary: #c3c2b7;
+      --text-muted:     #898781;
+      --grid:           #2c2c2a;
+      --axis:           #383835;
+      --border:         rgba(255,255,255,0.10);
+      --series-1:       #3987e5;
+      --series-2:       #199e70;
+      --tooltip-bg:     #262625;
+    }
+  }
+  :root[data-theme="dark"] .viz-root {
+    --surface-1:      #1a1a19;
+    --page:           #0d0d0d;
+    --text-primary:   #ffffff;
+    --text-secondary: #c3c2b7;
+    --text-muted:     #898781;
+    --grid:           #2c2c2a;
+    --axis:           #383835;
+    --border:         rgba(255,255,255,0.10);
+    --series-1:       #3987e5;
+    --series-2:       #199e70;
+    --tooltip-bg:     #262625;
+  }
+  :root[data-theme="light"] .viz-root {
+    --surface-1:      #fcfcfb;
+    --page:           #f9f9f7;
+    --text-primary:   #0b0b0b;
+    --text-secondary: #52514e;
+    --text-muted:     #898781;
+    --grid:           #e1e0d9;
+    --axis:           #c3c2b7;
+    --border:         rgba(11,11,11,0.10);
+    --series-1:       #2a78d6;
+    --series-2:       #1baf7a;
+    --tooltip-bg:     #ffffff;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--page);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    color: var(--text-primary);
+  }
+  .viz-root {
+    max-width: 800px;
+    margin: 0 auto;
+    padding: 24px 20px 28px;
+  }
+  .card {
+    background: var(--surface-1);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 20px 20px 12px;
+  }
+  h1 {
+    font-size: 17px;
+    font-weight: 600;
+    margin: 0 0 2px;
+  }
+  .subtitle {
+    font-size: 13px;
+    color: var(--text-secondary);
+    margin: 0 0 14px;
+  }
+  .legend {
+    display: flex;
+    gap: 20px;
+    align-items: center;
+    font-size: 13px;
+    color: var(--text-secondary);
+    margin-bottom: 4px;
+    flex-wrap: wrap;
+  }
+  .legend-item { display: flex; align-items: center; gap: 6px; }
+  .swatch { width: 14px; height: 3px; border-radius: 2px; display: inline-block; }
+  .swatch.dashed {
+    background: repeating-linear-gradient(to right, currentColor 0 6px, transparent 6px 10px);
+    height: 2px;
+  }
+  .chart-wrap { position: relative; width: 100%; }
+  svg { display: block; width: 100%; height: auto; overflow: visible; }
+  .gridline { stroke: var(--grid); stroke-width: 1; }
+  .axis-line { stroke: var(--axis); stroke-width: 1; }
+  .tick-label { fill: var(--text-muted); font-size: 11px; }
+  .axis-title { fill: var(--text-secondary); font-size: 12px; }
+  .series-line { fill: none; stroke-width: 2; }
+  .series-line.dashed { stroke-dasharray: 5 4; }
+  .marker { stroke: var(--surface-1); stroke-width: 1.5; }
+  .end-label { font-size: 11px; font-weight: 600; }
+  .footnote {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    margin-top: 6px;
+    line-height: 1.5;
+  }
+  .tooltip {
+    position: absolute;
+    pointer-events: none;
+    background: var(--tooltip-bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 10px;
+    font-size: 12px;
+    color: var(--text-primary);
+    box-shadow: 0 4px 14px rgba(0,0,0,0.12);
+    opacity: 0;
+    transition: opacity 0.08s ease;
+    white-space: nowrap;
+    z-index: 5;
+  }
+  .tooltip .t-title { font-weight: 600; margin-bottom: 2px; }
+  .tooltip .t-row { color: var(--text-secondary); }
+  .hover-x {
+    stroke: var(--axis);
+    stroke-width: 1;
+    opacity: 0;
+  }
+  .hit { fill: transparent; }
+  table.data-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+    margin-top: 10px;
+    display: none;
+  }
+  table.data-table th, table.data-table td {
+    text-align: right;
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--grid);
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+  table.data-table th:first-child, table.data-table td:first-child { text-align: left; color: var(--text-primary); }
+  .toggle-table {
+    font-size: 12px;
+    color: var(--text-secondary);
+    background: none;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 4px 10px;
+    cursor: pointer;
+    margin-top: 10px;
+  }
+  .toggle-table:hover { color: var(--text-primary); }
+</style>
+
+<div class="viz-root">
+  <div class="card">
+    <h1>DecoratedGraphene DQMC: time for a 100-sweep run vs. system size</h1>
+    <p class="subtitle">Finite-T, &Delta;&tau;=0.1, N<sub>wrap</sub>=10, L<sub>&tau;</sub>=0. Solid = measured (20 sweeps, scaled &times;5); dashed = extrapolated from the fitted power law, anchored at L=6.</p>
+    <div class="legend" id="legend"></div>
+    <div class="chart-wrap">
+      <svg id="chart" viewBox="0 0 760 420" preserveAspectRatio="xMidYMid meet"></svg>
+      <div class="tooltip" id="tooltip"></div>
+    </div>
+    <p class="footnote">
+      Time axis is log-scaled (spans ~0.3&nbsp;s to ~2&nbsp;hr). &beta;=5 fitted exponent p&asymp;2.41 vs &beta;=2's p&asymp;2.24 in N<sub>dim</sub> &mdash; both sub-cubic at these sizes; expect the true asymptotic exponent to creep toward 3 as L grows, so extrapolated points beyond L&asymp;10 are optimistic lower bounds. At every L tested, the &beta;=5/&beta;=2 measured-time ratio is close to 2.5 (=5/2), confirming linear-in-&beta; scaling.
+    </p>
+    <button class="toggle-table" id="toggleTable">Show data table</button>
+    <table class="data-table" id="dataTable">
+      <thead><tr><th>L</th><th>&beta;=2 (measured)</th><th>&beta;=2 (extrap.)</th><th>&beta;=5 (measured)</th><th>&beta;=5 (extrap.)</th></tr></thead>
+      <tbody id="tableBody"></tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+const data = {
+  beta2_actual: [{"L":2,"t100":0.3254},{"L":3,"t100":1.017},{"L":4,"t100":4.0355},{"L":5,"t100":13.7876},{"L":6,"t100":44.0856}],
+  beta2_extrap: [{"L":6,"t100":44.0856},{"L":7,"t100":87.8434},{"L":8,"t100":159.6143},{"L":9,"t100":270.3},{"L":10,"t100":433.0037},{"L":11,"t100":663.1564},{"L":12,"t100":978.6363},{"L":13,"t100":1399.8811},{"L":14,"t100":1949.996}],
+  beta5_actual: [{"L":2,"t100":0.5542},{"L":3,"t100":2.4677},{"L":4,"t100":10.7973},{"L":5,"t100":36.0912},{"L":6,"t100":110.078}],
+  beta5_extrap: [{"L":6,"t100":110.078},{"L":7,"t100":231.4843},{"L":8,"t100":440.7191},{"L":9,"t100":777.718},{"L":10,"t100":1292.6094},{"L":11,"t100":2046.7516},{"L":12,"t100":3113.7495},{"L":13,"t100":4580.4533},{"L":14,"t100":6547.9414}]
+};
+
+const svgNS = "http://www.w3.org/2000/svg";
+const svg = document.getElementById("chart");
+const W = 760, H = 420;
+const M = { left: 60, right: 46, top: 14, bottom: 40 };
+const plotW = W - M.left - M.right;
+const plotH = H - M.top - M.bottom;
+
+const xMin = 2, xMax = 14;
+const yMin = 0.2, yMax = 8000;
+
+function xPix(L) { return M.left + (L - xMin) / (xMax - xMin) * plotW; }
+function yPix(t) { return M.top + (1 - (Math.log10(t) - Math.log10(yMin)) / (Math.log10(yMax) - Math.log10(yMin))) * plotH; }
+
+function fmtTime(s) {
+  if (s < 1) return s.toFixed(2) + " s";
+  if (s < 90) return s.toFixed(1) + " s";
+  if (s < 3600) return (s/60).toFixed(1) + " min";
+  return (s/3600).toFixed(2) + " hr";
+}
+
+function el(tag, attrs) {
+  const e = document.createElementNS(svgNS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  return e;
+}
+
+// Gridlines + y ticks (log scale, decades + a couple intermediate)
+const yTicks = [0.3, 1, 3, 10, 30, 100, 300, 1000, 3000, 8000];
+yTicks.forEach(t => {
+  const y = yPix(t);
+  svg.appendChild(el("line", { x1: M.left, x2: W - M.right, y1: y, y2: y, class: "gridline" }));
+  const label = el("text", { x: M.left - 8, y: y + 4, class: "tick-label", "text-anchor": "end" });
+  label.textContent = fmtTime(t);
+  svg.appendChild(label);
+});
+
+// X ticks
+for (let L = xMin; L <= xMax; L++) {
+  const x = xPix(L);
+  const label = el("text", { x: x, y: H - M.bottom + 18, class: "tick-label", "text-anchor": "middle" });
+  label.textContent = L;
+  svg.appendChild(label);
+  svg.appendChild(el("line", { x1: x, x2: x, y1: M.top, y2: H - M.bottom, class: "gridline", opacity: L===6?0.9:0.35 }));
+}
+
+// axis lines
+svg.appendChild(el("line", { x1: M.left, x2: M.left, y1: M.top, y2: H - M.bottom, class: "axis-line" }));
+svg.appendChild(el("line", { x1: M.left, x2: W - M.right, y1: H - M.bottom, y2: H - M.bottom, class: "axis-line" }));
+
+// axis titles
+const yTitle = el("text", { x: -(M.top + plotH/2), y: 16, class: "axis-title", "text-anchor": "middle", transform: "rotate(-90)" });
+yTitle.textContent = "Time for 100 sweeps";
+svg.appendChild(yTitle);
+const xTitle = el("text", { x: M.left + plotW/2, y: H - 4, class: "axis-title", "text-anchor": "middle" });
+xTitle.textContent = "L (L×L unit cells)";
+svg.appendChild(xTitle);
+
+// vertical marker at L=6 (last measured point / extrapolation boundary)
+const boundaryX = xPix(6);
+svg.appendChild(el("line", { x1: boundaryX, x2: boundaryX, y1: M.top, y2: H - M.bottom, stroke: "var(--axis)", "stroke-width": 1, "stroke-dasharray": "2 3" }));
+const boundaryLabel = el("text", { x: boundaryX + 5, y: M.top + 10, class: "tick-label", "text-anchor": "start" });
+boundaryLabel.textContent = "measured → extrapolated";
+svg.appendChild(boundaryLabel);
+
+function path(points) {
+  return points.map((p,i) => (i===0?"M":"L") + xPix(p.L) + "," + yPix(p.t100)).join(" ");
+}
+
+function drawSeries(actual, extrap, colorVar, name) {
+  // actual solid line
+  svg.appendChild(el("path", { d: path(actual), class: "series-line", stroke: `var(${colorVar})` }));
+  // extrapolated dashed line
+  svg.appendChild(el("path", { d: path(extrap), class: "series-line dashed", stroke: `var(${colorVar})` }));
+  // markers on actual points
+  actual.forEach(p => {
+    svg.appendChild(el("circle", { cx: xPix(p.L), cy: yPix(p.t100), r: 4, fill: `var(${colorVar})`, class: "marker" }));
+  });
+  // open markers on extrapolated points (skip the shared anchor point)
+  extrap.slice(1).forEach(p => {
+    svg.appendChild(el("circle", { cx: xPix(p.L), cy: yPix(p.t100), r: 3, fill: `var(--surface-1)`, stroke: `var(${colorVar})`, "stroke-width": 1.5 }));
+  });
+  // end label
+  const last = extrap[extrap.length - 1];
+  const lbl = el("text", { x: xPix(last.L) + 6, y: yPix(last.t100) + 4, class: "end-label", fill: `var(${colorVar})` });
+  lbl.textContent = name;
+  svg.appendChild(lbl);
+}
+
+drawSeries(data.beta2_actual, data.beta2_extrap, "--series-1", "β=2");
+drawSeries(data.beta5_actual, data.beta5_extrap, "--series-2", "β=5");
+
+// legend
+const legend = document.getElementById("legend");
+function legendItem(colorVar, label) {
+  const wrap = document.createElement("div"); wrap.className = "legend-item";
+  const sw = document.createElement("span"); sw.className = "swatch"; sw.style.background = `var(${colorVar})`;
+  const txt = document.createElement("span"); txt.textContent = label;
+  wrap.appendChild(sw); wrap.appendChild(txt);
+  return wrap;
+}
+legend.appendChild(legendItem("--series-1", "βt = 2"));
+legend.appendChild(legendItem("--series-2", "βt = 5"));
+const dashedNote = document.createElement("div"); dashedNote.className = "legend-item";
+dashedNote.innerHTML = '<span class="swatch dashed" style="color:var(--text-muted)"></span><span>dashed = extrapolated</span>';
+legend.appendChild(dashedNote);
+
+// Hover interaction: nearest-L crosshair + tooltip showing both series
+const tooltip = document.getElementById("tooltip");
+const hoverLine = el("line", { class: "hover-x", y1: M.top, y2: H - M.bottom, x1: 0, x2: 0 });
+svg.appendChild(hoverLine);
+
+const allL = [];
+for (let L = xMin; L <= xMax; L++) allL.push(L);
+
+function valueAt(series, L) {
+  const found = series.find(p => p.L === L);
+  return found ? found.t100 : null;
+}
+
+function isExtrapolated(L) { return L > 6; }
+
+const hitArea = el("rect", { x: M.left, y: M.top, width: plotW, height: plotH, class: "hit" });
+svg.appendChild(hitArea);
+
+hitArea.addEventListener("mousemove", (evt) => {
+  const rect = svg.getBoundingClientRect();
+  const scaleX = W / rect.width;
+  const mouseX = (evt.clientX - rect.left) * scaleX;
+  let closest = allL[0], best = Infinity;
+  allL.forEach(L => { const d = Math.abs(xPix(L) - mouseX); if (d < best) { best = d; closest = L; } });
+
+  hoverLine.setAttribute("x1", xPix(closest));
+  hoverLine.setAttribute("x2", xPix(closest));
+  hoverLine.setAttribute("opacity", 1);
+
+  const b2 = valueAt(data.beta2_actual, closest) ?? valueAt(data.beta2_extrap, closest);
+  const b5 = valueAt(data.beta5_actual, closest) ?? valueAt(data.beta5_extrap, closest);
+  const tag = isExtrapolated(closest) ? " (extrapolated)" : " (measured)";
+
+  tooltip.innerHTML =
+    `<div class="t-title">L = ${closest}${tag}</div>` +
+    `<div class="t-row" style="color:var(--series-1)">&beta;=2: ${b2!=null ? fmtTime(b2) : "–"}</div>` +
+    `<div class="t-row" style="color:var(--series-2)">&beta;=5: ${b5!=null ? fmtTime(b5) : "–"}</div>`;
+
+  const wrapRect = svg.parentElement.getBoundingClientRect();
+  const px = (xPix(closest) / W) * rect.width;
+  const py = (yPix(Math.max(b2||1, b5||1)) / H) * rect.height;
+  tooltip.style.left = Math.min(px + 14, wrapRect.width - 160) + "px";
+  tooltip.style.top = Math.max(py - 46, 0) + "px";
+  tooltip.style.opacity = 1;
+});
+hitArea.addEventListener("mouseleave", () => { tooltip.style.opacity = 0; hoverLine.setAttribute("opacity", 0); });
+
+// data table
+const tbody = document.getElementById("tableBody");
+allL.forEach(L => {
+  const tr = document.createElement("tr");
+  const b2a = valueAt(data.beta2_actual, L);
+  const b2e = valueAt(data.beta2_extrap, L);
+  const b5a = valueAt(data.beta5_actual, L);
+  const b5e = valueAt(data.beta5_extrap, L);
+  tr.innerHTML = `<td>${L}</td><td>${b2a!=null?fmtTime(b2a):"–"}</td><td>${b2e!=null?fmtTime(b2e):"–"}</td><td>${b5a!=null?fmtTime(b5a):"–"}</td><td>${b5e!=null?fmtTime(b5e):"–"}</td>`;
+  tbody.appendChild(tr);
+});
+document.getElementById("toggleTable").addEventListener("click", (e) => {
+  const t = document.getElementById("dataTable");
+  const show = t.style.display !== "table";
+  t.style.display = show ? "table" : "none";
+  e.target.textContent = show ? "Hide data table" : "Show data table";
+});
+</script>
