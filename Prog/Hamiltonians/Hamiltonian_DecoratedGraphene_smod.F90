@@ -26,7 +26,10 @@
 !>
 !> Lattice: triangular Bravais lattice, a_1=(0,1), a_2=(sqrt(3)/2,-1/2)
 !> (same as MottoMotto). Three spatial orbitals per unit cell:
-!>   r_A = (0,0),  r_B = r_A + (a_1-a_2)/3,  r_X = r_A
+!>   r_A = (0,0),  r_B = a_1/3 + 2*a_2/3 = (1/sqrt(3), 0),  r_X = r_A
+!> (r_B is the representative of the honeycomb B sublattice that sits
+!> inside the a1,a2 parallelogram; Ham_Hop's other two A-B bonds reach
+!> cells I-a2 and I-a1-a2 to match this choice.)
 !> Orbital indexing within unit cell I (1-indexed): 1=A, 2=B, 3=X.
 !> Flat site index: (I-1)*3 + orbital.
 !>
@@ -76,7 +79,7 @@
 
       !#PARAMETERS START# VAR_lattice
       Character (len=64) :: Model = 'DecoratedGraphene'  ! Value irrelevant
-      Integer            :: L1 = 4                       ! LxL unit cells (must be even for exact half filling)
+      Integer            :: L1 = 4                       ! LxL unit cells (any L1 is fine in finite-T; even required only for Projector, see Ham_Set)
       !#PARAMETERS END#
 
       !#PARAMETERS START# VAR_DecoratedGraphene
@@ -202,8 +205,8 @@
           Integer :: I
 
           ! Bravais primitive vectors (physical coordinates), same as MottoMotto
-          a1_p = [0.d0,            1.d0    ]
-          a2_p = [sqrt(3.d0)/2.d0, -0.5d0  ]
+          a1_p(1) =  0.D0               ; a1_p(2) =  1.d0
+          a2_p(1) =  sqrt(3.d0)/2.d0    ; a2_p(2) =  -0.5d0
           L1_p = dble(L1) * a1_p
           L2_p = dble(L1) * a2_p
           Call Make_Lattice(L1_p, L2_p, a1_p, a2_p, Latt)
@@ -212,13 +215,21 @@
           Latt_unit%Norb    = 3
           Latt_unit%N_coord = 2
           allocate(Latt_unit%Orb_pos_p(3, 2))
-          ! Fractional coordinates: r = c1*a1 + c2*a2
+          ! Orb_pos_p stores PHYSICAL (Cartesian) positions within the unit
+          ! cell, r = c1*a1 + c2*a2 evaluated as a vector -- NOT the
+          ! fractional coefficients (c1,c2) themselves (confirmed against
+          ! Predefined_Latt_mod.F90's built-in lattices, e.g. kagome sets
+          ! Orb_pos_p(2,:) = a1_p/2, not [0.5,0]).
           ! r_A = (0,0)
-          ! r_B = (a1 - a2)/3  -> fractional (1/3, -1/3) == (1/3, 2/3) mod 1
+          ! r_B = a1/3 + 2*a2/3  (fractional (1/3,2/3), the representative
+          !       INSIDE the a1,a2 parallelogram)              = (1/sqrt(3), 0)
           ! r_X = r_A = (0,0)
-          Latt_unit%Orb_pos_p(1,:) = [0.d0,       0.d0      ]
-          Latt_unit%Orb_pos_p(2,:) = [1.d0/3.d0,  2.d0/3.d0 ]
-          Latt_unit%Orb_pos_p(3,:) = [0.d0,       0.d0      ]
+          ! The other two A-B bonds (Ham_Hop/Obser) are wired to match THIS
+          ! choice of r_B: they reach the B's in cells I-a2 and I-a1-a2 (see
+          ! Ham_Hop docstring).
+          Latt_unit%Orb_pos_p(1,:) = [0.d0, 0.d0]
+          Latt_unit%Orb_pos_p(2,:) = a1_p/3.d0 + 2.d0*a2_p/3.d0
+          Latt_unit%Orb_pos_p(3,:) = [0.d0, 0.d0]
 
           Ndim = Latt%N * Latt_unit%Norb   ! = L1^2 * 3
 
@@ -238,10 +249,12 @@
 !> Convention: O(target, source) = amplitude of c^dag_target c_source,
 !> matching H_kin = -Ham_T*sum(c^dag_A c_B + h.c.) - Ham_Vhyb*sum(c^dag_A c_X + h.c.).
 !>
-!> Three A-B bonds per unit cell (real, amplitude -Ham_T):
-!>   bond 1: A(I) <-> B(I)          [same cell]
-!>   bond 2: A(I) <-> B(I+a2)
-!>   bond 3: A(I) <-> B(I-a1)
+!> Three A-B bonds per unit cell (real, amplitude -Ham_T), consistent with
+!> Orb_pos_p's choice r_B = a1/3 + 2*a2/3 (Cartesian (1/sqrt(3),0), the
+!> representative inside the a1,a2 parallelogram -- see Ham_Latt):
+!>   bond 1: A(I) <-> B(I)             [same cell, = r_B itself]
+!>   bond 2: A(I) <-> B(I-a2)
+!>   bond 3: A(I) <-> B(I-a1-a2)
 !> One A-X bond per unit cell (real, amplitude -Ham_Vhyb, same cell only).
 !--------------------------------------------------------------------
         Subroutine Ham_Hop
@@ -249,8 +262,8 @@
           Implicit none
 
           Integer :: I, nf, idx
-          Integer :: J_p2, J_m1
-          Integer :: iA, iB, iX, jBp2, jBm1
+          Integer :: J_m2, J_m1m2
+          Integer :: iA, iB, iX, jBm2, jBm1m2
 
           Allocate(Op_T(1, N_FL))
 
@@ -260,23 +273,23 @@
             Do I = 1, Latt%N
               iA = (I-1)*3 + 1;  iB = (I-1)*3 + 2;  iX = (I-1)*3 + 3
 
-              J_p2 = Latt%nnlist(I,  0,  1)   ! unit cell I + a2
-              J_m1 = Latt%nnlist(I, -1,  0)   ! unit cell I - a1
+              J_m2   = Latt%nnlist(I,  0, -1)   ! unit cell I - a2
+              J_m1m2 = Latt%nnlist(I, -1, -1)   ! unit cell I - a1 - a2
 
-              jBp2 = (J_p2-1)*3 + 2
-              jBm1 = (J_m1-1)*3 + 2
+              jBm2   = (J_m2-1)*3 + 2
+              jBm1m2 = (J_m1m2-1)*3 + 2
 
               ! --- A-B bond 1: same cell ---
               Op_T(1,nf)%O(iB, iA) = Op_T(1,nf)%O(iB, iA) + cmplx(-Ham_T, 0.d0, kind(0.D0))
               Op_T(1,nf)%O(iA, iB) = Op_T(1,nf)%O(iA, iB) + cmplx(-Ham_T, 0.d0, kind(0.D0))
 
-              ! --- A-B bond 2: B at cell +a2 ---
-              Op_T(1,nf)%O(jBp2, iA) = Op_T(1,nf)%O(jBp2, iA) + cmplx(-Ham_T, 0.d0, kind(0.D0))
-              Op_T(1,nf)%O(iA, jBp2) = Op_T(1,nf)%O(iA, jBp2) + cmplx(-Ham_T, 0.d0, kind(0.D0))
+              ! --- A-B bond 2: B at cell -a2 ---
+              Op_T(1,nf)%O(jBm2, iA) = Op_T(1,nf)%O(jBm2, iA) + cmplx(-Ham_T, 0.d0, kind(0.D0))
+              Op_T(1,nf)%O(iA, jBm2) = Op_T(1,nf)%O(iA, jBm2) + cmplx(-Ham_T, 0.d0, kind(0.D0))
 
-              ! --- A-B bond 3: B at cell -a1 ---
-              Op_T(1,nf)%O(jBm1, iA) = Op_T(1,nf)%O(jBm1, iA) + cmplx(-Ham_T, 0.d0, kind(0.D0))
-              Op_T(1,nf)%O(iA, jBm1) = Op_T(1,nf)%O(iA, jBm1) + cmplx(-Ham_T, 0.d0, kind(0.D0))
+              ! --- A-B bond 3: B at cell -a1-a2 ---
+              Op_T(1,nf)%O(jBm1m2, iA) = Op_T(1,nf)%O(jBm1m2, iA) + cmplx(-Ham_T, 0.d0, kind(0.D0))
+              Op_T(1,nf)%O(iA, jBm1m2) = Op_T(1,nf)%O(iA, jBm1m2) + cmplx(-Ham_T, 0.d0, kind(0.D0))
 
               ! --- A-X on-site hybridization ---
               Op_T(1,nf)%O(iX, iA) = Op_T(1,nf)%O(iX, iA) + cmplx(-Ham_Vhyb, 0.d0, kind(0.D0))
@@ -496,7 +509,7 @@
           Complex (Kind=Kind(0.d0)), allocatable :: GRC(:,:,:)
           Complex (Kind=Kind(0.d0)) :: ZP, ZS, Zkin, Zpot, Zrho
           Integer :: I, nf
-          Integer :: iA, iB, iX, J_p2, J_m1, jBp2, jBm1
+          Integer :: iA, iB, iX, J_m2, J_m1m2, jBm2, jBm1m2
 
           ZP = PHASE / Real(Phase, kind(0.D0))
           ZS = Real(Phase, kind(0.D0)) / Abs(Real(Phase, kind(0.D0)))
@@ -521,12 +534,12 @@
           Do nf = 1, N_FL
             Do I = 1, Latt%N
               iA = (I-1)*3 + 1;  iB = (I-1)*3 + 2;  iX = (I-1)*3 + 3
-              J_p2 = Latt%nnlist(I,  0,  1);  jBp2 = (J_p2-1)*3 + 2
-              J_m1 = Latt%nnlist(I, -1,  0);  jBm1 = (J_m1-1)*3 + 2
+              J_m2   = Latt%nnlist(I,  0, -1);  jBm2   = (J_m2-1)*3 + 2
+              J_m1m2 = Latt%nnlist(I, -1, -1);  jBm1m2 = (J_m1m2-1)*3 + 2
 
               Zkin = Zkin - Ham_T * ( GRC(iB,iA,nf) + GRC(iA,iB,nf) &
-                                    + GRC(jBp2,iA,nf) + GRC(iA,jBp2,nf) &
-                                    + GRC(jBm1,iA,nf) + GRC(iA,jBm1,nf) ) &
+                                    + GRC(jBm2,iA,nf) + GRC(iA,jBm2,nf) &
+                                    + GRC(jBm1m2,iA,nf) + GRC(iA,jBm1m2,nf) ) &
                           - Ham_Vhyb * ( GRC(iX,iA,nf) + GRC(iA,iX,nf) )
             End Do
           End Do
