@@ -20,9 +20,18 @@
 !> flat bands"): honeycomb A,B sublattices plus an impurity orbital X
 !> coincident with A, real hopping throughout, local Hubbard U on all
 !> three orbitals. Spin is a genuine SU(2) symmetry here (kinetic term
-!> is spin-independent) -> N_FL=2, N_SUN=1, unlike the MottoMotto/kagome
-!> model which had to break spin explicitly (N_FL=1) because of its NNN
-!> spin-flip term.
+!> is spin-independent), so spin is carried as an SU(N) COLOR index:
+!> N_FL=1, N_SUN=2. The single stored flavor block represents both spins
+!> (M_up = M_dn exactly, per auxiliary-field configuration), so the
+!> fermion weight is det(M)^N_SUN = det(M)^2 -- a manifest square, which
+!> IS the |M_up|^2 >= 0 factorizability / sign-free argument of
+!> CLAUDE.local.md realized structurally (no Zhang T-invariance needed).
+!> Contrast MottoMotto/kagome (spin baked into a 6-orbital cell because
+!> its NNN term breaks up/down equivalence), and contrast an M_z
+!> (spin-channel) decoupling, which would need N_FL=2 (up/down as
+!> inequivalent flavors). Here the density-channel HS field couples
+!> symmetrically to both spins, so N_SUN=2 is the natural, efficient
+!> (half the propagated matrices) and manifestly sign-free choice.
 !>
 !> Lattice: triangular Bravais lattice, a_1=(0,1), a_2=(sqrt(3)/2,-1/2)
 !> (same as MottoMotto). Three spatial orbitals per unit cell:
@@ -137,8 +146,8 @@
           Thtrot = 0
           If (Projector) Thtrot = nint(Theta / Dtau)
           Ltrot  = Ltrot + 2 * Thtrot
-          N_SUN  = 1
-          N_FL   = 2
+          N_SUN  = 2
+          N_FL   = 1
 
           Call Ham_Latt
 
@@ -456,8 +465,12 @@
           Character(len=:), allocatable :: Channel
           Integer :: I, Nt
 
-          Allocate(Obs_scal(4))
-          Do I = 1, Size(Obs_scal, 1)
+          ! Scalars 1-4 as usual; Docc_orb (5) is the one local Mott probe
+          ! NOT recoverable in a single step from the predefined correlators:
+          ! per-orbital double occupancy <n_up n_dn> = <GRC(I,I)^2> (both spins
+          ! are the same block for N_SUN=2). Components 1=A, 2=B, 3=X.
+          Allocate(Obs_scal(5))
+          Do I = 1, 4
             select case (I)
             case (1); Filename = "Kin"
             case (2); Filename = "Pot"
@@ -466,15 +479,20 @@
             end select
             Call Obser_Vec_make(Obs_scal(I), 1, Filename)
           End Do
+          Filename = "Docc_orb"
+          Call Obser_Vec_make(Obs_scal(5), 3, Filename)
 
-          Allocate(Obs_eq(5))
+          ! N_FL=1,N_SUN=2 => SU(N) spin channel: the SINGLE "SpinZ" observable
+          ! IS the full rotationally-invariant <S.S>, orbital-resolved by
+          ! (no_I,no_J). No separate SpinXY/SpinT (they are equal by unbroken
+          ! SU(2)); the ferrimagnetic q=0 order parameter is its k=0 Fourier
+          ! component (3x3 orbital matrix), its imj=0 diagonal is the local moment.
+          Allocate(Obs_eq(3))
           Do I = 1, Size(Obs_eq, 1)
             select case (I)
             case (1); Filename = "Green"
             case (2); Filename = "SpinZ"
-            case (3); Filename = "SpinXY"
-            case (4); Filename = "SpinT"
-            case (5); Filename = "Den"
+            case (3); Filename = "Den"
             end select
             Nt = 1
             Channel = '--'
@@ -482,14 +500,12 @@
           End Do
 
           If (Ltau == 1) Then
-            Allocate(Obs_tau(5))
+            Allocate(Obs_tau(3))
             Do I = 1, Size(Obs_tau, 1)
               select case (I)
               case (1); Channel = 'P';  Filename = "Green"
               case (2); Channel = 'PH'; Filename = "SpinZ"
-              case (3); Channel = 'PH'; Filename = "SpinXY"
-              case (4); Channel = 'PH'; Filename = "SpinT"
-              case (5); Channel = 'PH'; Filename = "Den"
+              case (3); Channel = 'PH'; Filename = "Den"
               end select
               Nt = Ltrot + 1 - 2*Thtrot
               If (Projector) Channel = 'T0'
@@ -508,7 +524,8 @@
 
           Complex (Kind=Kind(0.d0)), allocatable :: GRC(:,:,:)
           Complex (Kind=Kind(0.d0)) :: ZP, ZS, Zkin, Zpot, Zrho
-          Integer :: I, nf
+          Complex (Kind=Kind(0.d0)) :: Zdocc(3)
+          Integer :: I, nf, no, iorb
           Integer :: iA, iB, iX, J_m2, J_m1m2, jBm2, jBm1m2
 
           ZP = PHASE / Real(Phase, kind(0.D0))
@@ -529,7 +546,8 @@
             Obs_scal(I)%Ave_sign = Obs_scal(I)%Ave_sign + Real(ZS, kind(0.d0))
           End Do
 
-          ! Kinetic energy: same bonds as Ham_Hop, summed over both flavors
+          ! Kinetic energy: single stored block (nf loop runs once for N_FL=1);
+          ! multiply by N_SUN=2 for the total over both spins.
           Zkin = cmplx(0.d0, 0.d0, kind(0.D0))
           Do nf = 1, N_FL
             Do I = 1, Latt%N
@@ -543,35 +561,52 @@
                           - Ham_Vhyb * ( GRC(iX,iA,nf) + GRC(iA,iX,nf) )
             End Do
           End Do
+          Zkin = Zkin * dble(N_SUN)
           Obs_scal(1)%Obs_vec(1) = Obs_scal(1)%Obs_vec(1) + Zkin * ZP * ZS
 
-          ! Potential energy: U * sum_orbital <n_up><n_dn>  (Wick factored, N_SUN=1)
+          ! Potential energy: U * sum_orbital <n_up n_dn>. For N_SUN=2 both spins
+          ! are the SAME block, so per config <n_up n_dn> = GRC(I,I,1)^2 (up and
+          ! down are independent fermions in the same field, with equal <n>).
           Zpot = cmplx(0.d0, 0.d0, kind(0.D0))
           Do I = 1, Ndim
-            Zpot = Zpot + GRC(I,I,1) * GRC(I,I,2)
+            Zpot = Zpot + GRC(I,I,1) * GRC(I,I,1)
           End Do
           Zpot = Zpot * Ham_U
           Obs_scal(2)%Obs_vec(1) = Obs_scal(2)%Obs_vec(1) + Zpot * ZP * ZS
 
-          ! Total particle number
+          ! Total particle number: single block * N_SUN
           Zrho = cmplx(0.d0, 0.d0, kind(0.D0))
           Do nf = 1, N_FL
             Do I = 1, Ndim
               Zrho = Zrho + GRC(I,I,nf)
             End Do
           End Do
+          Zrho = Zrho * dble(N_SUN)
           Obs_scal(3)%Obs_vec(1) = Obs_scal(3)%Obs_vec(1) + Zrho * ZP * ZS
 
           Obs_scal(4)%Obs_vec(1) = Obs_scal(4)%Obs_vec(1) + (Zkin + Zpot) * ZP * ZS
+
+          ! Per-orbital double occupancy <n_up n_dn>_alpha = <GRC(I,I,1)^2>,
+          ! averaged over the Latt%N cells. Components 1=A, 2=B, 3=X.
+          Zdocc = cmplx(0.d0, 0.d0, kind(0.D0))
+          Do I = 1, Latt%N
+            Do no = 1, 3
+              iorb = (I-1)*3 + no
+              Zdocc(no) = Zdocc(no) + GRC(iorb,iorb,1) * GRC(iorb,iorb,1)
+            End Do
+          End Do
+          Do no = 1, 3
+            Obs_scal(5)%Obs_vec(no) = Obs_scal(5)%Obs_vec(no) &
+                 + Zdocc(no) / dble(Latt%N) * ZP * ZS
+          End Do
 
           Do I = 1, Size(Obs_eq, 1)
             Obs_eq(I)%N        = Obs_eq(I)%N + 1
             Obs_eq(I)%Ave_sign = Obs_eq(I)%Ave_sign + Real(ZS, kind(0.d0))
           End Do
           Call Predefined_Obs_eq_Green_measure ( Latt, Latt_unit, List, GR, GRC, N_SUN, ZS, ZP, Obs_eq(1) )
-          Call Predefined_Obs_eq_SpinMz_measure( Latt, Latt_unit, List, GR, GRC, N_SUN, ZS, ZP, &
-                                                  Obs_eq(2), Obs_eq(3), Obs_eq(4) )
-          Call Predefined_Obs_eq_Den_measure   ( Latt, Latt_unit, List, GR, GRC, N_SUN, ZS, ZP, Obs_eq(5) )
+          Call Predefined_Obs_eq_SpinSUN_measure( Latt, Latt_unit, List, GR, GRC, N_SUN, ZS, ZP, Obs_eq(2) )
+          Call Predefined_Obs_eq_Den_measure   ( Latt, Latt_unit, List, GR, GRC, N_SUN, ZS, ZP, Obs_eq(3) )
 
           deallocate(GRC)
         End Subroutine Obser
@@ -599,9 +634,8 @@
             Obs_tau(I)%Ave_sign = Obs_tau(I)%Ave_sign + Real(ZS, kind(0.d0))
           End Do
           Call Predefined_Obs_tau_Green_measure ( Latt, Latt_unit, List, NT, GT0,G0T,G00,GTT, N_SUN, ZS, ZP, Obs_tau(1) )
-          Call Predefined_Obs_tau_SpinMz_measure( Latt, Latt_unit, List, NT, GT0,G0T,G00,GTT, N_SUN, ZS, ZP, &
-                                                   Obs_tau(2), Obs_tau(3), Obs_tau(4) )
-          Call Predefined_Obs_tau_Den_measure   ( Latt, Latt_unit, List, NT, GT0,G0T,G00,GTT, N_SUN, ZS, ZP, Obs_tau(5) )
+          Call Predefined_Obs_tau_SpinSUN_measure( Latt, Latt_unit, List, NT, GT0,G0T,G00,GTT, N_SUN, ZS, ZP, Obs_tau(2) )
+          Call Predefined_Obs_tau_Den_measure   ( Latt, Latt_unit, List, NT, GT0,G0T,G00,GTT, N_SUN, ZS, ZP, Obs_tau(3) )
         End Subroutine ObserT
 
     end submodule ham_DecoratedGraphene_smod
