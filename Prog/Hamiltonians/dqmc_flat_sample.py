@@ -3,13 +3,165 @@ dqmc_flat_sample.py
 ===================
 General DQMC flat-measure (uniform) sampler.
 
-Randomly samples auxiliary-field configurations, evaluates the full
-fermionic weight  W(phi) = bosonic_weight(phi) * det(I + B_L...B_1)
-for each, and reports sign statistics.
+In DQMC you rewrite the interacting partition function
+
+$$Z = \\mathrm{Tr}, e^{-\\beta H} = \\sum_{{\\phi}} W(\\phi), \\qquad W(\\phi) = W_{\\text{bos}}(\\phi),\\det!\\big(I + B_{L}B_{L-1}\\cdots B_1\\big)$$
+
+by (i) Trotter-splitting $e^{-\\beta H}$ into $L_{\\text{trot}} = \\beta/\\Delta\\au$ slices, and (ii) a Hubbard–Stratonovich (HS) transformation that replaces the quartic interaction $U n_\\uparrow n_\\downarrow$ on each site/slice with an 
+auxiliary Ising-like field $\\phi$ coupled to fermion bilinears. Integrating out the (now non-interacting) fermions gives the fermion determinant; $W_{\\text{bos}}$ is the leftover c-number from the HS transform.
+
+This script is a diagnostic, not a production sampler. Instead of importance-sampling $\\phi$ with probability $\\propto |W(\\phi)|$ (Metropolis), it draws configurations uniformly at random ("flat measure") and just tabulates the resulting weights. 
+So this code acts like a 'smoking gun' whether *this particular implementation* of a model has a sign problem!
+
+The code has three layers:
+1. Model interface (HSSite, ModelSpec) — a model-agnostic description of "what does the HS field couple to."
+2. DQMC engine (_build_B_slice, compute_weight, flat_sample) — builds $B$-matrices and evaluates $W$. Never mentions any specific lattice.
+3. Model builders (kagome_*, decorated_graphene_*, square_*) — construct the kinetic matrix $h_K$ and the list of HS sites for a specific Hamiltonian.
+
+
+---
+1. The model interface
+
+HSSite
+This derived type (think: a struct / a Fortran derived type bundling the data for one operator) describes one auxiliary-field site — one place where an HS field lives. Its four fields:
+
+- orbital_indices — which rows/columns of the $N_{\\dim}\times N_{\\dim}$ single-particle Hilbert space this field touches. Crucially, in this code the single-particle space holds both spins stacked together (up block then down block), 
+    so a Hubbard site is described by one HSSite whose orbital_indices = [i_up, i_dn] — the same physical site's up and down indices.
+- coupling_g — the coupling constant(s) $g_i$ such that orbital $i$ picks up a factor $e^{g_i \\phi}$. This is where the physics of the decoupling channel lives, and the clever part is that it can be either a scalar or a 2-array:
+  - scalar (charge channel): both spins get the same factor $e^{ig\\phi}$. The field couples to $n_\\uparrow + n_\\downarrow$.
+  - array [+λ, −λ] (spin channel): up and down get opposite factors, $e^{+\\lambda\\phi}$ and $e^{-\\lambda\\phi}$. The field couples to $n_\\uparrow - n_\\downarrow$.
+
+This one field is the pivot on which the entire sign analysis turns, because it determines the relationship between the spin-up and spin-down $B$-matrices.
+- field_values — the discrete values $\\phi$ can take, here always ${-1, +1}$ (a two-state Ising HS field, the standard Hirsch discretization).
+- log_bosonic — a callable $\\phi \\mapsto \\log W_{\\text{bos}}$, the log of the c-number prefactor per site per slice. For the ALF charge channel it's $-ig\\phi$; for the Hirsch spin channels it's identically 0 (the bosonic prefactor is field-independent and cancels). Storing it as a lambda keeps the engine ignorant of which channel it's running.
+
+ModelSpec 
+
+Just the pair $(h_K, \text{list of } \texttt{HSSite})$ plus a name. h_K is the full single-particle kinetic matrix, complex Hermitian, dimension $N_{\\dim}$ (= both spins stacked, except for kagome where the spin structure is baked into the 6-orbital cell — more below). This is the entire contract between a model and the engine.
+
+
+---
+2. The DQMC engine (model-agnostic)
+
+_build_B_slice 
+Builds the imaginary-time propagator for a single time slice $l$:
+
+$$B(\\phi) = e^{-\\frac{\\Delta\\u}{2} h_K}; V(\\phi); e^{-\\frac{\\Delta\\tau}{2} h_K}$$
+
+Two things to note:
+
+- Symmetric Trotter ordering. The kinetic exponential is split in half and placed on both sides of the interaction vertex $V(\\phi)$, rather than the asymmetric $e^{-\\Delta\\tau h_K}V$. 
+    This is not just for Trotter accuracy — the docstring flags that this symmetric form is what makes the identity $B^* = B^{-1}$ hold exactly when $h_K^* = -h_K$ and $V$ is unitary.
+    That identity is the algebraic heart of the sign-freedom proof (it's what forces $\\det(I+B\\cdots) $ to be real-positive), which is why the code is careful to use it. eHK_half = $e^{-\\Delta\\tau h_K/2}$ is precomputed once and passed in.
+- The interaction vertex $V(\\phi)$ is diagonal. Lines 112–118 build its diagonal. Start from all-ones, then for each HS site multiply the entries at orbital_indices by $e^{g,\\phi}$. 
+    The np.asarray(coupling_g) * phi_slice[k] with broadcasting is what transparently handles both the scalar (charge) and 2-array (spin) cases — same code path, the array just has one or two elements. 
+    Line 119 sandwiches: eHK_half @ diag(v) @ eHK_half.
+
+compute_weight (lines 122–157)
+
+Evaluates the full weight $W(\\phi)$ for one complete field configuration phi of shape (N_hs, Ltrot) — one field per HS site per time slice.
+
+1. Ordered product of slice propagators: $B_{\\text{prod}} = B_{L}B_{L-1}\\cdots B_1$, left-multiplying each new slice. Time order matters because the $B$'s don't commute.
+2. The fermion determinant: $\\det(I + B_{\text{prod}})$. This is the standard finite-$T$ DQMC determinant obtained from the coherent-state trace over one spin/flavor sector living in the stacked single-particle space.
+3. Bosonic prefactor: sums log_bosonic over all sites and all slices, then exponentiates. For the spin channels this is 0; for the ALF charge channel it supplies the $e^{-ig\sum\phi}$ that, combined with the determinant, yields a real result.
+4. Returns $W = e^{\\log W_{\\text{bos}}}\\cdot\\det M$. For a sign-free model this must come out real and positive for every phi.
+
+A subtlety worth stating: because the up and down blocks are stacked into one $h_K$ and one $B$-product, the single det(I + B_prod) already contains both spin determinants. 
+    Sign-freedom then means $\\det M = \\det M_\\uparrow \\det M_\\downarrow = |\\det M_\\uparrow|^2 \\ge 0$ — exactly the factorizability argument from your CLAUDE.local.md. 
+    The code never explicitly splits the spins; it relies on the stacking plus the $[+\\lambda,-\\lambda]$ coupling to make the two blocks complex conjugates.
+
+flat_sample 
+
+The uniform sampler.
+
+- Precompute eHK_half once — this is the expensive expm, done a single time.
+- For each of n_samples configurations: build a full phi array by, for each HS site, drawing Ltrot independent uniform indices into that site's field_values (lines 191–193). "Uniform" = flat measure = every $\phi$ equiprobable, no Metropolis acceptance, no weighting by $|W|$.
+- Evaluate and store the complex weight.
+
+Returns the raw complex weights. All the physics interpretation is deferred to the statistics layer.
+
+---
+3. Statistics and reporting
+
+sign_statistics
+
+From the array of weights it computes:
+
+- avg_sign = $|\langle W\rangle| / \langle|W|\rangle$ (line 218). This is the flat-measure estimate of the average sign. If all weights are real-positive, numerator = denominator and $\langle\text{sign}\rangle = 1$. A value $\ll 1$ signals a sign problem. (The +1e-300 is just a divide-by-zero guard.)
+- im_frac (line 221): mean fractional imaginary weight $\langle|\mathrm{Im},W|/|W|\rangle$. Should be $\sim 0$; catches complex (not just negative) weights, which is the failure mode for complex $h_K$ models.
+- neg_frac (line 224): fraction of samples with $\mathrm{Re},W < 0$.
+
+print_report
+
+Formats the above and renders a verdict:
+- neg_frac < 1e-3 and im_frac < 1e-6 → "NO sign problem" (clean).
+- else avg_sign > 0.99 → "Likely sign-free (mild fluctuation)".
+- else → "SIGN PROBLEM".
+
+The two-tier logic separates a genuinely clean result from one that's positive only on average.
+
+---
+4. The HS coupling constants — the physics of the three channels
+
+These three functions encode which interaction you're decoupling and how. This is the most physics-dense part, and it maps directly onto the "QMC Sign problem" section of your CLAUDE.local.md.
+
+_hs_coupling_charge  — ALF/charge channel
+
+Decouples $U(n-1)^2$ via a discrete imaginary field coupled to total density $n_\uparrow+n_\downarrow$:
+$$e^{-\Delta\tau U (n-1)^2} = \tfrac12\sum_{\phi=\pm1} e^{ig\phi(n-1)}, \qquad \cos g = e^{-\Delta\tau U}.$$
+Coupling $ig$ is pure imaginary, so $V = e^{ig\phi}$ sits on the unit circle (unitary). Valid for repulsive $U>0$. The unitarity of $V$ is exactly what the $B^*=B^{-1}$ argument needs.
+
+_hs_coupling_spin_real — Hirsch real spin channel
+
+The classic Hirsch decoupling of $U n_\uparrow n_\downarrow$ via a real field coupled to spin density $n_\uparrow - n_\downarrow$:
+$$e^{-\Delta\tau U(n_\uparrow-\frac12)(n_\downarrow-\frac12)} = \tfrac12\sum_{\phi=\pm1} e^{\lambda\phi(n_\uparrow-n_\downarrow)}, \qquad \cosh\lambda = e^{\Delta\tau U/2}.$$
+Coupling is real: $V_\uparrow = e^{+\lambda\phi}$, $V_\downarrow = e^{-\lambda\phi}$ — the opposite-sign [+λ, −λ] array. This is the channel your decorated-graphene model should use: with a real $h_K$, complex-conjugating the up-sector $B$-matrix gives exactly the down-sector one, so $\det M = |\det M_\uparrow|^2 \ge 0$. The docstring is explicit that this is guaranteed for real/bipartite $h_K$ but not for complex $h_K$ (kagome's flux).
+
+_hs_coupling_spin_imag — imaginary spin channel
+
+Couples an imaginary field to $n_\uparrow-n_\downarrow$, which decouples a ferromagnetic/attractive interaction $U_{\text{spin}}(n_\uparrow-n_\downarrow)^2$, i.e. effective $U_{\text{eff}} = -2U_{\text{spin}} < 0$:
+$$\cos g_s = e^{-\Delta\tau U_{\text{spin}}}.$$
+The key property, and why this channel exists in the file: because the field couples to $\sigma_z$-like spin density with an imaginary constant, $K$ (the relevant anti-unitary) commutes with every $B_l$ — $KB_lK^{-1}=B_l$ — rather than mapping $\phi\to-\phi$. That gives true Wu–Zhang / Zhang T-invariant sign-freedom for all $L_{\text{trot}}$, with no reliance on spin factorization. It's the escape hatch for complex-$h_K$ models like kagome where charge/spin_real develop a sign problem at large $L_{\text{trot}}$ — at the cost of simulating an attractive interaction instead of a repulsive one.
 
 To add a new model: implement a function returning a ModelSpec, i.e.
 a kinetic matrix h_K and a list of HSSite objects.  The DQMC engine
 (compute_weight, flat_sample) is model-agnostic.
+
+---
+5. Model builders
+
+Kagome (lines 321–455)
+
+- _build_HK_kagome builds a $6L_1^2$-dimensional $h_K$ where each unit cell has 3 orbitals × 2 spins = 6 indices (i1u..i3u, i1d..i3d), matching the ALF MottoMotto Ham_Hop exactly. The NN hopping is purely imaginary ($\pm it$, opposite sign for up/down — the $3\pi/2$ flux you described), so $h_K^* = -h_K$. That's the anti-Hermitian-conjugate condition (not bipartiteness) that makes the symmetric $B$-matrix satisfy $B^*=B^{-1}$. The t2 block adds the imaginary $\sigma_x$ NNN-1 bonds and is skipped when t2=0.
+- Line 416–418 verifies $h_K^* = -h_K$ numerically before proceeding (a Frobenius-norm residual check) — a nice guardrail that the constructed matrix has the property the sign argument assumes.
+- The three make_site closures (lines 420–448) implement the three channels; note the _g=g default-argument trick to capture the coupling by value in each lambda (avoiding Python's late-binding closure gotcha — a general Python idiom, not physics).
+- hs_sites (lines 450–451) pairs up/down indices I*6+alp and I*6+alp+3 for each cell and orbital — one HS site per physical Hubbard site.
+
+Because kagome's $h_K$ is complex, charge and spin_real are only sign-free at single-slice / small $L_{\text{trot}}$; the honest route to all-$L_{\text{trot}}$ sign-freedom is spin_imag (attractive), as the kagome_nnn_model docstring notes.
+
+Decorated graphene (lines 458–553) — your active model
+
+- _build_HK_decorated_graphene builds a $3L_1^2$ one-spin matrix: 3 real A–B honeycomb bonds (amplitude $-t$) and one on-site A–X hybridization (amplitude $-V$). B and X never couple, so X is a pendant vertex — it can't sit on any cycle, so the graph stays bipartite with coloring ${A}$ vs ${B,X}$. The matrix is real symmetric ($h_K^* = h_K$), the opposite of kagome.
+- decorated_graphene_model first checks symmetry (line 513–515), then stacks the one-spin matrix into a block-diagonal two-spin matrix diag(h1, h1) (line 517–518). This is the important structural difference from kagome: here the spin doubling is explicit in the engine's single-particle space (indices $0..N_1-1$ = up, $N_1..2N_1-1$ = down), whereas kagome interleaves spin inside the 6-orbital cell. Correspondingly the HS sites pair i with i+N1 (line 550).
+- With real $h_K$, spin_real is the natural channel and is expected sign-free by the plain factorization argument — exactly the claim you want this script to verify empirically (goal 1 in your CLAUDE.local.md). Running it and getting <sign> = 1, im_frac ~ 0, neg_frac = 0 is the numerical confirmation that the SU(2) $|\det M_\uparrow|^2$ argument holds without needing Zhang's theorem.
+
+Square (lines 556–592)
+
+A reference/sanity model: standard bipartite square-lattice Hubbard, spins stacked diag(hk1, hk1), charge-channel HS with the Hirsch $\lambda = \arccos(e^{-\Delta\tau U/2})$. It's the known-sign-free baseline you'd use to confirm the engine itself is correct before trusting its verdict on a new model.
+
+---
+6. CLI and main (lines 599–645)
+
+parse_args exposes model choice, channel, sizes (L1 for kagome/decorated, L for square), couplings (t, t2, V, U), beta, dtau, sample count, and seed. main:
+1. Seeds a NumPy Generator (reproducible via --seed).
+2. Computes Ltrot = round(beta/dtau).
+3. Dispatches to the matching model builder.
+4. Runs flat_sample and prints the report.
+
+So a run like
+python3 dqmc_flat_sample.py --model decorated_graphene --channel spin_real \
+        --L1 3 --V 1.4 --U 4 --beta 2 --dtau 0.1
+builds the stacked real $h_K$, the Hirsch spin-real HS sites, draws 500 uniform field configs over $L_{\text{trot}}=20$ slices, and tells you whether any weight went negative or complex.
 
 Usage
 -----
