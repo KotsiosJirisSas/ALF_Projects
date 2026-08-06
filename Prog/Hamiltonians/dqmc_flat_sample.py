@@ -1,4 +1,4 @@
-"""
+r"""
 dqmc_flat_sample.py
 ===================
 General DQMC flat-measure (uniform) sampler.
