@@ -70,6 +70,7 @@
       Use Matrix
       Use Observables
       Use Fields_mod
+      Use Predefined_Hoppings
 
       Implicit none
 
@@ -101,13 +102,20 @@
       !#PARAMETERS END#
 
       !#PARAMETERS START# VAR_Model_Generic
-      !logical              :: Projector = .false. ! Projective (T=0) algorithm
-      Real (Kind=Kind(0.d0)) :: Theta    = 10.d0  ! Projection length (same units as Beta)
+      !logical              :: Projector    = .false. ! Projective (T=0) algorithm
+      Real (Kind=Kind(0.d0)) :: Theta       = 10.d0   ! Projection length (same units as Beta)
+      logical                :: Checkerboard = .false. ! Checkerboard decomposition of exp(-Dtau*H_K) (see Ham_Hop)
+      !logical              :: Symm         = .false. ! Symmetric Trotter decomposition (lives in Hamiltonian_main)
       !#PARAMETERS END#
 
       Type (Lattice),   target :: Latt
       Type (Unit_cell), target :: Latt_unit
-      Integer, allocatable    :: List(:,:)   ! List(I1,:) = [unit_cell, orbital] for flat site I1
+      ! List(I1,:)    = [unit_cell, orbital] for flat site I1
+      ! Invlist(I,no) = flat site index of orbital no in unit cell I  (inverse of List)
+      Integer, allocatable    :: List(:,:), Invlist(:,:)
+      ! Generic (bond-list) form of H_K, from which Op_T, the trial
+      ! wavefunction and the kinetic-energy observable are all derived.
+      Type (Hopping_Matrix_type), allocatable :: Hopping_Matrix(:)
 
     contains
 
@@ -191,6 +199,8 @@
              End If
              Write(unit_info,*) 'Dtau, Ltrot   :', Dtau, Ltrot
              Write(unit_info,*) 'N_FL, N_SUN   :', N_FL, N_SUN
+             Write(unit_info,*) 'Checkerboard  : ', Checkerboard
+             Write(unit_info,*) 'Symm. decomp  : ', Symm
              If (Projector) Then
                Do nf = 1, N_FL
                  Write(unit_info,*) 'Trial Degen (fl', nf, '):', WF_R(nf)%Degen
@@ -243,20 +253,36 @@
           Ndim = Latt%N * Latt_unit%Norb   ! = L1^2 * 3
 
           ! List(I1,1) = unit cell index; List(I1,2) = orbital index (1=A,2=B,3=X)
-          Allocate(List(Ndim, 2))
+          ! Invlist is the inverse map, required by the Predefined_Hoppings and
+          ! Predefined_Obs routines, which address sites as (cell, orbital).
+          ! Flat index is cell-major: I1 = (I-1)*Norb + no.
+          Allocate(List(Ndim, 2), Invlist(Latt%N, Latt_unit%Norb))
           Do I = 1, Ndim
             List(I, 1) = (I - 1) / 3 + 1
             List(I, 2) = mod(I - 1, 3) + 1
+            Invlist(List(I,1), List(I,2)) = I
           End Do
 
         End Subroutine Ham_Latt
 
 !--------------------------------------------------------------------
-!> @brief Builds the real kinetic hopping matrix (Op_T), identical for
-!> both spin flavors (kinetic term is spin-independent, full SU(2)).
+!> @brief Builds the real kinetic term, identical for both spin flavors
+!> (the kinetic term is spin-independent, full SU(2)).
 !>
-!> Convention: O(target, source) = amplitude of c^dag_target c_source,
-!> matching H_kin = -Ham_T*sum(c^dag_A c_B + h.c.) - Ham_Vhyb*sum(c^dag_A c_X + h.c.).
+!> Follows the standard ALF two-stage idiom (as in Hamiltonian_Hubbard,
+!> _tV, _Kondo, ...): first declare H_K abstractly as a Hopping_Matrix_type
+!> bond list, then let Predefined_Hoppings_set_OPT turn that into the
+!> propagated Op_T operators. There is no predefined lattice for the
+!> decorated honeycomb, so the bond list is filled in by hand here -- but
+!> everything downstream (flux/twist phases, checkerboard splitting,
+!> symmetric Trotter, the kinetic observable) is ALF's tested code, not
+!> ours. Ham_Trial and Obser both re-derive from the same Hopping_Matrix,
+!> so the three can no longer drift out of sync.
+!>
+!> The Hopping_Matrix_type bond convention is
+!>   H[(I,no_1),(I + n_1*a_1 + n_2*a_2, no_2)] = T(N_b)
+!> with List(N_b,:) = [no_1, no_2, n_1, n_2]; set_OPT adds the h.c.
+!> partner itself. Orbitals: 1=A, 2=B, 3=X.
 !>
 !> Three A-B bonds per unit cell (real, amplitude -Ham_T), consistent with
 !> Orb_pos_p's choice r_B = a1/3 + 2*a2/3 (Cartesian (1/sqrt(3),0), the
@@ -265,56 +291,118 @@
 !>   bond 2: A(I) <-> B(I-a2)
 !>   bond 3: A(I) <-> B(I-a1-a2)
 !> One A-X bond per unit cell (real, amplitude -Ham_Vhyb, same cell only).
+!>
+!> Sign of Ham_Vhyb relative to Ham_T: physically IRRELEVANT, here and in
+!> the paper (arXiv:2503.03700 Eq. (1) simply declares V > 0). Note that
+!> the usual bipartite argument does NOT establish this: flipping the sign
+!> of one sublattice ({A} vs {B,X}) multiplies the A-B and A-X bonds by -1
+!> TOGETHER, so it preserves their relative sign. The actual reason is that
+!> X is a PENDANT vertex -- it couples only to A, hence lies on no closed
+!> loop -- so the gauge rotation c_X -> -c_X flips Ham_Vhyb alone, leaving
+!> Ham_T and the (density-channel) Hubbard term untouched. Gauge-invariant
+!> content lives in fluxes around cycles and the A-X bond belongs to none;
+!> equivalently E = +/- sqrt(t^2|f(k)|^2 + V^2) is manifestly even in V.
+!> Verified in DQMC: Ham_Vhyb = +1.4 and -1.4 give bit-identical Kin, Pot,
+!> Ener, Part, Docc_orb, Den and SpinZ; only the gauge-dependent Green
+!> function moves, by exactly G -> L G L with L = diag(1,1,-1).
+!> CAVEAT: this holds only while X has coordination 1. Give X a second
+!> bond (to B, or to A in a neighbouring cell) and A-X-...-A closes a
+!> loop, the relative sign becomes a genuine flux through it, and it stops
+!> being gauge -- as it genuinely is for the kagome/MottoMotto triangles.
+!>
+!> T_Loc (the onsite/chemical-potential channel) is identically zero: the
+!> Predefined_Int_U_SUN decoupling couples to (n - 1/2), so mu = 0 already
+!> IS half filling. A Ham_Chem would enter here, as T_Loc = -Ham_Chem.
+!>
+!> Checkerboard: the 4 bonds give 4 families, family n_f holding bond n_f
+!> in every unit cell. Each family is a perfect matching (bond n_f in cell
+!> I touches only A(I) and its one partner, and distinct I give disjoint
+!> site pairs), so all bonds within a family commute -- set_OPT verifies
+!> this at runtime via test_checkerboard_decomposition. Default is
+!> Checkerboard = .false., which reproduces the previously validated runs
+!> bit-for-bit (one dense exp(-Dtau*H_K)); switching it on trades an
+!> O(Dtau^2) Trotter error for propagation that is O(Ndim^2) rather than
+!> O(Ndim^3) per time slice.
 !--------------------------------------------------------------------
         Subroutine Ham_Hop
 
           Implicit none
 
-          Integer :: I, nf, idx
-          Integer :: J_m2, J_m1m2
-          Integer :: iA, iB, iX, jBm2, jBm1m2
+          Integer :: I, nf, nc, n_fam
 
-          Allocate(Op_T(1, N_FL))
+          Allocate(Hopping_Matrix(N_FL))
 
           Do nf = 1, N_FL
-            Call Op_make(Op_T(1,nf), Ndim)
 
-            Do I = 1, Latt%N
-              iA = (I-1)*3 + 1;  iB = (I-1)*3 + 2;  iX = (I-1)*3 + 3
+            Hopping_Matrix(nf)%N_bonds = 4
+            Allocate( Hopping_Matrix(nf)%List(Hopping_Matrix(nf)%N_bonds, 4), &
+                 &    Hopping_Matrix(nf)%T   (Hopping_Matrix(nf)%N_bonds)     )
 
-              J_m2   = Latt%nnlist(I,  0, -1)   ! unit cell I - a2
-              J_m1m2 = Latt%nnlist(I, -1, -1)   ! unit cell I - a1 - a2
+            nc = 0
+            ! --- A-B bond 1: B in the same cell ---
+            nc = nc + 1
+            Hopping_Matrix(nf)%T(nc)      = cmplx(-Ham_T, 0.d0, kind(0.d0))
+            Hopping_Matrix(nf)%List(nc,1) =  1     ! no_1 = A
+            Hopping_Matrix(nf)%List(nc,2) =  2     ! no_2 = B
+            Hopping_Matrix(nf)%List(nc,3) =  0     ! n_1
+            Hopping_Matrix(nf)%List(nc,4) =  0     ! n_2
 
-              jBm2   = (J_m2-1)*3 + 2
-              jBm1m2 = (J_m1m2-1)*3 + 2
+            ! --- A-B bond 2: B in cell I - a2 ---
+            nc = nc + 1
+            Hopping_Matrix(nf)%T(nc)      = cmplx(-Ham_T, 0.d0, kind(0.d0))
+            Hopping_Matrix(nf)%List(nc,1) =  1
+            Hopping_Matrix(nf)%List(nc,2) =  2
+            Hopping_Matrix(nf)%List(nc,3) =  0
+            Hopping_Matrix(nf)%List(nc,4) = -1
 
-              ! --- A-B bond 1: same cell ---
-              Op_T(1,nf)%O(iB, iA) = Op_T(1,nf)%O(iB, iA) + cmplx(-Ham_T, 0.d0, kind(0.D0))
-              Op_T(1,nf)%O(iA, iB) = Op_T(1,nf)%O(iA, iB) + cmplx(-Ham_T, 0.d0, kind(0.D0))
+            ! --- A-B bond 3: B in cell I - a1 - a2 ---
+            nc = nc + 1
+            Hopping_Matrix(nf)%T(nc)      = cmplx(-Ham_T, 0.d0, kind(0.d0))
+            Hopping_Matrix(nf)%List(nc,1) =  1
+            Hopping_Matrix(nf)%List(nc,2) =  2
+            Hopping_Matrix(nf)%List(nc,3) = -1
+            Hopping_Matrix(nf)%List(nc,4) = -1
 
-              ! --- A-B bond 2: B at cell -a2 ---
-              Op_T(1,nf)%O(jBm2, iA) = Op_T(1,nf)%O(jBm2, iA) + cmplx(-Ham_T, 0.d0, kind(0.D0))
-              Op_T(1,nf)%O(iA, jBm2) = Op_T(1,nf)%O(iA, jBm2) + cmplx(-Ham_T, 0.d0, kind(0.D0))
+            ! --- A-X on-site hybridization, same cell only ---
+            nc = nc + 1
+            Hopping_Matrix(nf)%T(nc)      = cmplx(-Ham_Vhyb, 0.d0, kind(0.d0))
+            Hopping_Matrix(nf)%List(nc,1) =  1     ! no_1 = A
+            Hopping_Matrix(nf)%List(nc,2) =  3     ! no_2 = X
+            Hopping_Matrix(nf)%List(nc,3) =  0
+            Hopping_Matrix(nf)%List(nc,4) =  0
 
-              ! --- A-B bond 3: B at cell -a1-a2 ---
-              Op_T(1,nf)%O(jBm1m2, iA) = Op_T(1,nf)%O(jBm1m2, iA) + cmplx(-Ham_T, 0.d0, kind(0.D0))
-              Op_T(1,nf)%O(iA, jBm1m2) = Op_T(1,nf)%O(iA, jBm1m2) + cmplx(-Ham_T, 0.d0, kind(0.D0))
+            ! No onsite terms (mu = 0 is half filling for this decoupling)
+            Allocate( Hopping_Matrix(nf)%T_Loc(Latt_unit%Norb) )
+            Hopping_Matrix(nf)%T_Loc = cmplx(0.d0, 0.d0, kind(0.d0))
 
-              ! --- A-X on-site hybridization ---
-              Op_T(1,nf)%O(iX, iA) = Op_T(1,nf)%O(iX, iA) + cmplx(-Ham_Vhyb, 0.d0, kind(0.D0))
-              Op_T(1,nf)%O(iA, iX) = Op_T(1,nf)%O(iA, iX) + cmplx(-Ham_Vhyb, 0.d0, kind(0.D0))
-            End Do
-
-            ! Identity permutation: each site maps to itself
-            Do idx = 1, Ndim
-              Op_T(1,nf)%P(idx) = idx
-            End Do
-
-            Op_T(1,nf)%g     = cmplx(-Dtau, 0.d0, kind(0.D0))
-            Op_T(1,nf)%alpha = cmplx(0.d0,  0.d0, kind(0.D0))
-            Call Op_set(Op_T(1,nf))
+            ! No flux, no twist: the kinetic term stays REAL, which is what
+            ! makes M_dn = conjg(M_up) and hence the sign-free factorization
+            ! work (see the module header and CLAUDE.local.md).
+            Hopping_Matrix(nf)%N_Phi = 0
+            Hopping_Matrix(nf)%Phi_X = 0.d0
+            Hopping_Matrix(nf)%Phi_Y = 0.d0
+            Hopping_Matrix(nf)%Bulk  = .true.
 
           End Do
+
+          ! Checkerboard families: family n_fam = bond n_fam in every cell.
+          ! Allocated unconditionally (Predefined_hoppings_clear frees these
+          ! whether or not the checkerboard is actually used).
+          Hopping_Matrix(1)%N_Fam = Hopping_Matrix(1)%N_bonds
+          Allocate( Hopping_Matrix(1)%L_Fam   (Hopping_Matrix(1)%N_Fam), &
+               &    Hopping_Matrix(1)%Prop_Fam(Hopping_Matrix(1)%N_Fam)  )
+          Hopping_Matrix(1)%L_Fam    = Latt%N
+          Hopping_Matrix(1)%Prop_Fam = 1.d0
+          Allocate( Hopping_Matrix(1)%List_Fam(Hopping_Matrix(1)%N_Fam, Latt%N, 2) )
+          Do I = 1, Latt%N
+            Do n_fam = 1, Hopping_Matrix(1)%N_Fam
+              Hopping_Matrix(1)%List_Fam(n_fam, I, 1) = I      ! Unit cell
+              Hopping_Matrix(1)%List_Fam(n_fam, I, 2) = n_fam  ! The bond
+            End Do
+          End Do
+
+          Call Predefined_Hoppings_set_OPT(Hopping_Matrix, List, Invlist, Latt, Latt_unit, &
+               &                           Dtau, Checkerboard, Symm, Op_T)
 
         End Subroutine Ham_Hop
 
@@ -366,6 +454,7 @@
           Real (Kind=Kind(0.d0)), parameter :: golden_ratio_conjugate = 0.6180339887498949d0
           Complex (Kind=Kind(0.d0)), allocatable :: H_trial(:,:), U_trial(:,:)
           Real    (Kind=Kind(0.d0)), allocatable :: E_trial(:)
+          Type (Operator), allocatable :: Op_T_full(:,:)
 
           N_part = Ndim / 2   ! half filling; Ndim even is enforced in Ham_Set when Projector
 
@@ -377,8 +466,18 @@
 
           Allocate(H_trial(Ndim, Ndim), U_trial(Ndim, Ndim), E_trial(Ndim))
 
+          ! The trial state needs the DENSE single-particle H_K, which the
+          ! propagated Op_T no longer necessarily holds (under Checkerboard it
+          ! is a list of 2x2 bond operators). So re-run set_OPT from the same
+          ! Hopping_Matrix with the checkerboard forced off: identical physics,
+          ! guaranteed consistent with Ham_Hop, one throwaway Ndim x Ndim
+          ! exponentiation at setup. Symm is irrelevant in this branch (it only
+          ! acts on checkerboard families), so Hopping_Matrix is not mutated.
+          Call Predefined_Hoppings_set_OPT(Hopping_Matrix, List, Invlist, Latt, Latt_unit, &
+               &                           Dtau, .false., Symm, Op_T_full)
+
           Do nf = 1, N_FL
-            H_trial = Op_T(1, nf)%O   ! raw H_K (Op_set leaves %O intact, see MottoMotto for precedent)
+            H_trial = Op_T_full(1, nf)%O   ! raw H_K (Op_set leaves %O intact)
 
             Do I = 1, Ndim
               H_trial(I, I) = H_trial(I, I) &
@@ -394,6 +493,11 @@
             WF_L(nf)%Degen = E_trial(N_part + 1) - E_trial(N_part)
             WF_R(nf)%Degen = E_trial(N_part + 1) - E_trial(N_part)
           End Do
+
+          Do nf = 1, N_FL
+            Call Op_clear(Op_T_full(1, nf), Ndim)
+          End Do
+          Deallocate(Op_T_full)
 
           Deallocate(H_trial, U_trial, E_trial)
 
@@ -440,11 +544,11 @@
 
           Allocate(Op_V(3*Latt%N, N_FL))
 
-          nc = 0
-          Do I1 = 1, Latt%N
-            Do no = 1, 3
-              nc = nc + 1
-              I  = (I1-1)*3 + no
+          nc = 0 !>counts number of operators
+          Do I1 = 1, Latt%N !>Loop through unit cells
+            Do no = 1, 3 !>Loop through orbitals
+              nc = nc + 1 
+              I  = (I1-1)*3 + no !>Get combined (unit cell,orbital) index
               Do nf = 1, N_FL
                 Call Predefined_Int_U_SUN(Op_V(nc,nf), I, N_FL*N_SUN, Dtau, Ham_U)
               End Do
@@ -526,7 +630,6 @@
           Complex (Kind=Kind(0.d0)) :: ZP, ZS, Zkin, Zpot, Zrho
           Complex (Kind=Kind(0.d0)) :: Zdocc(3)
           Integer :: I, nf, no, iorb
-          Integer :: iA, iB, iX, J_m2, J_m1m2, jBm2, jBm1m2
 
           ZP = PHASE / Real(Phase, kind(0.D0))
           ZS = Real(Phase, kind(0.D0)) / Abs(Real(Phase, kind(0.D0)))
@@ -546,21 +649,13 @@
             Obs_scal(I)%Ave_sign = Obs_scal(I)%Ave_sign + Real(ZS, kind(0.d0))
           End Do
 
-          ! Kinetic energy: single stored block (nf loop runs once for N_FL=1);
-          ! multiply by N_SUN=2 for the total over both spins.
-          Zkin = cmplx(0.d0, 0.d0, kind(0.D0))
-          Do nf = 1, N_FL
-            Do I = 1, Latt%N
-              iA = (I-1)*3 + 1;  iB = (I-1)*3 + 2;  iX = (I-1)*3 + 3
-              J_m2   = Latt%nnlist(I,  0, -1);  jBm2   = (J_m2-1)*3 + 2
-              J_m1m2 = Latt%nnlist(I, -1, -1);  jBm1m2 = (J_m1m2-1)*3 + 2
-
-              Zkin = Zkin - Ham_T * ( GRC(iB,iA,nf) + GRC(iA,iB,nf) &
-                                    + GRC(jBm2,iA,nf) + GRC(iA,jBm2,nf) &
-                                    + GRC(jBm1m2,iA,nf) + GRC(iA,jBm1m2,nf) ) &
-                          - Ham_Vhyb * ( GRC(iX,iA,nf) + GRC(iA,iX,nf) )
-            End Do
-          End Do
+          ! Kinetic energy, evaluated straight from the Hopping_Matrix that
+          ! defines Op_T, so the observable cannot drift out of sync with the
+          ! propagated H_K. Compute_Kin sums sum_bonds [T*GRC(I1,J1) +
+          ! conjg(T)*GRC(J1,I1)] over flavors only (here the single stored
+          ! block), so multiply by N_SUN=2 for the total over both spins.
+          Call Predefined_Hoppings_Compute_Kin(Hopping_Matrix, List, Invlist, &
+               &                               Latt, Latt_unit, GRC, Zkin)
           Zkin = Zkin * dble(N_SUN)
           Obs_scal(1)%Obs_vec(1) = Obs_scal(1)%Obs_vec(1) + Zkin * ZP * ZS
 
