@@ -430,20 +430,61 @@
 !> diagnostic of how well-separated the resulting Fermi level is (it
 !> should be a clean O(Ham_Pert) gap, not ~0).
 !>
-!> KNOWN ISSUE (2026-07-04): with this trial state, the interacting
-!> projector run shows a genuine sign problem (checked with both the
-!> charge channel and the Predefined_Int_U_MZ/spin_real channel), even
-!> though the finite-T run of the identical H_K + H_int is exactly
-!> sign-free (see "QMC Sign problem" in CLAUDE.local.md). Root cause:
-!> the same chiral symmetry (Gamma=diag(1,-1,-1) anticommuting with
-!> H_K) that pins the flat band at E=0 for every k is also what the
-!> sign-free argument implicitly relies on, and any perturbation strong
-!> enough to lift the flat band's k-degeneracy necessarily breaks that
-!> symmetry in the trial state. The finite-T sign-freeness proof is a
-!> closed-loop/trace argument and does not automatically extend to the
-!> projector's open trial-state overlap. Not further investigated --
-!> this model is being run in finite-T mode only for now. Do not trust
-!> Projector=.true. runs without revisiting this.
+!> KNOWN ISSUE (2026-07-04, diagnosis corrected 2026-09-12): the
+!> interacting projector run has a severe sign problem, while the
+!> finite-T run of the identical H_K + H_int is exactly sign-free.
+!> Measured at L1=4, U=4, Theta=5 (4 bins):
+!>    finite-T                 <sign> = 1, 1, 1, 1     (exact)
+!>    projector, Ham_Pert=0.1  <sign> = 0.11, -0.03, 0.075, -0.01
+!>    projector, Ham_Pert=0    <sign> = 0.125, 0.035, -0.04, -0.01
+!>    projector, U=0 (control) <sign> = 1, 1, 1, 1     (exact, Part=48)
+!>
+!> CORRECTION: the earlier diagnosis blamed the degeneracy-lifting
+!> perturbation. That is wrong -- switching it off entirely
+!> (Ham_Pert=0) leaves the sign problem just as severe. The U=0 control
+!> is clean, so the projector machinery itself is fine and the problem
+!> is interaction-induced. The real cause is that the half-filled trial
+!> determinant must select N/2 of N EXACTLY degenerate zero modes at
+!> all, and a generic such selection is not compatible with the
+!> particle-hole symmetry that the half-filled sign-freeness rests on.
+!> At Ham_Pert=0 that selection is merely whatever LAPACK returns from
+!> a degenerate subspace.
+!>
+!> Why no perturbation fixes this (verified numerically, L1=4):
+!>  - A uniform boundary twist does NOT lift the flat band at all:
+!>    E_flat = 0 to machine zero for every theta (L=4 and L=6), since a
+!>    twist only shifts the k-grid and the band is pinned at zero at
+!>    every k. Generic theta additionally makes H_K COMPLEX, destroying
+!>    M_dn = M_up^* ; only theta = 0, pi keep it real, and neither
+!>    lifts. So twists fail on both counts.
+!>  - An on-site term on A does nothing whatsoever: the flat state is
+!>    (0, -V, t f(k)), i.e. it has ZERO weight on A.
+!>  - Any translationally invariant on-site term gives flat-band
+!>    energies depending only on |f(k)|^2, a point-group invariant, so
+!>    symmetry-related k stay degenerate and E_F lands inside a
+!>    multiplet (16 states -> only 3 distinct levels, gap at E_F ~1e-16).
+!>    Only a translation-breaking potential opens a clean gap.
+!>  - STRUCTURAL NO-GO: perturbations that preserve particle-hole
+!>    symmetry are real hoppings connecting A <-> {B,X}, and since
+!>    psi_A = 0 across the whole flat manifold, <flat|dH|flat> vanishes
+!>    identically for every one of them -- randomly modulated A-B and
+!>    A-X bonds leave all 16 zero modes degenerate to ~1e-17. Whatever
+!>    does lift (a B-X intra-sublattice bond, or any on-site potential,
+!>    which maps n -> 1-n and so forces eps -> -eps) breaks PHS.
+!>    Degeneracy-lifting and PHS are mutually exclusive here, enforced
+!>    by the same psi_A = 0 that creates the flat band.
+!>
+!> Remaining untried route: PHS maps E=0 to E=0, so it acts WITHIN the
+!> zero-mode manifold, taking occupied to unoccupied. A trial
+!> determinant whose occupied N/2-dim subspace maps exactly onto its
+!> orthogonal complement under PH would be PHS-symmetric and might
+!> restore the sign. That is a constructive linear-algebra question
+!> about the manifold, not a perturbation question.
+!>
+!> This model is run in finite-T mode only. Nothing is lost: the T=0
+!> statements come from beta ~ L extrapolation anyway (see
+!> README_DecoratedGraphene.md). Do not trust Projector=.true. runs
+!> without revisiting the above.
 !--------------------------------------------------------------------
         Subroutine Ham_Trial()
 
