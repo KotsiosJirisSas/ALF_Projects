@@ -1,0 +1,82 @@
+!=======================================================================================
+!  ALF input for the DecoratedGraphene model.
+!
+!  NOTE: this is NOT a copy of Scripts_and_Parameters_files/Start/parameters.
+!  Fortran namelist input errors out on any name that the group being read does
+!  not declare, and DecoratedGraphene's generated read_parameters() declares
+!
+!     VAR_lattice        : Model, L1                       (no L2, no Lattice_type)
+!     VAR_Model_Generic  : Projector, Theta, Checkerboard, Symm
+!                                                          (no N_SUN/N_FL/Phi_*/Bulk/
+!                                                           N_Phi/Dtau/Beta)
+!     VAR_DecoratedGraphene : Ham_T, Ham_Vhyb, Ham_U, Ham_Pert, Dtau, Beta
+!
+!  so the stock template's extra entries in VAR_lattice and VAR_Model_Generic
+!  abort the run. Beta and Dtau live in VAR_DecoratedGraphene for this model,
+!  NOT in VAR_Model_Generic. N_SUN = 2 and N_FL = 1 are hard-set in Ham_Set and
+!  are not user parameters. L2 is not read: the lattice is always L1 x L1.
+!
+!  VAR_QMC and VAR_errors are engine-side and identical to the stock file.
+!  Edited programmatically by hydra_DecoratedGraphene_runs.sh.
+!=======================================================================================
+
+&VAR_ham_name
+ham_name = "DecoratedGraphene"
+/
+
+&VAR_lattice               !! Only Model and L1 are read by this Hamiltonian
+Model        = "DecoratedGraphene"
+L1           = 4            ! L1 x L1 unit cells, 3 orbitals each -> Ndim = 3*L1^2
+/
+
+&VAR_Model_Generic         !! Only these four are read by this Hamiltonian
+Projector    = .F.          ! .F. = finite-T (sign-free); .T. = projective (SEE WARNING)
+Theta        = 10.d0        ! Projection length, used only if Projector = .T.
+Checkerboard = .F.          ! Checkerboard decomposition of exp(-Dtau*H_K)
+Symm         = .F.          ! Symmetric Trotter decomposition
+/
+
+&VAR_DecoratedGraphene     !! Model parameters. Beta and Dtau live HERE.
+Ham_T      = 1.d0           ! A-B nearest-neighbour hopping (real)
+Ham_Vhyb   = 1.4d0          ! A-X on-site hybridization (real). The control axis.
+Ham_U      = 4.d0           ! Local Hubbard U, equal on A, B and X
+Ham_Pert   = 0.1d0          ! Trial-wavefunction-only shift on X; projector runs only
+Dtau       = 0.1d0          ! Ltrot = Beta/Dtau
+Beta       = 5.d0           ! Inverse temperature
+/
+
+&VAR_QMC                   !! Engine-side; same namelist as the stock template
+Nwrap                = 10   ! Green functions recomputed from scratch every Nwrap*Dtau
+NSweep               = 20   ! Sweeps per bin, PER RANK (see the script's rank scaling)
+NBin                 = 5    ! Number of bins. Under MPI each written bin is the
+                            ! AVERAGE over ranks, so bin count does not grow with ranks
+Ltau                 = 0    ! 1 for time-displaced Green functions (charge gap); else 0
+LOBS_ST              = 0
+LOBS_EN              = 0
+CPU_MAX              = 0.0  ! Stop after CPU_MAX hours; 0 = stop after NBin bins
+Propose_S0           = .F.
+Global_moves         = .F.
+N_Global             = 1
+Global_tau_moves     = .F.
+N_Global_tau         = 1
+Sequential           = .T.
+Nt_sequential_start  = 0
+Nt_sequential_end    = -1
+Langevin             = .F.
+Delta_t_Langevin_HMC = 0.1
+Max_Force            = 5.0
+HMC                  = .F.
+N_HMC_sweeps         = 1
+Leapfrog_steps       = 0
+Amplitude            = 1.d0
+/
+
+&VAR_errors                !! Analysis only
+n_skip  = 1                 ! Bins skipped as warmup. Raise it when running many ranks
+N_rebin = 1
+N_Cov   = 0
+Extended_Zone = .F.
+N_BZ_Zones = 1
+/
+
+! slash terminates namelist statement - DO NOT REMOVE

@@ -174,6 +174,32 @@ mkdir -p testsuite/tests && cd testsuite/tests && cmake .. && make && make test
 
 ## 4. Running
 
+**Launcher: `hydra_DecoratedGraphene_runs.sh`** (repo root) — copies the
+template, rewrites one `parameters` per grid point, submits with `addqueue`.
+
+```bash
+bash hydra_DecoratedGraphene_runs.sh --dry-run          # ALWAYS first
+bash hydra_DecoratedGraphene_runs.sh                    # finite-T (default)
+bash hydra_DecoratedGraphene_runs.sh -m projector       # warns; sign-broken
+bash hydra_DecoratedGraphene_runs.sh -t 1 -l gap_scan   # Ltau=1, labelled
+```
+
+Edit the sweep grid in section 4 of the script (`varying_params` plus the
+matching value lists; 1-3 parameters). `ALF_DIR` defaults to the script's own
+location, so a fresh clone needs no edit. Each run set records what it swept in
+`<master_dir>/RUNSET.txt`, including the git commit it was launched from.
+
+**Template: `Scripts_and_Parameters_files/Start_DecoratedGraphene/`** — *not*
+the stock `Start/`. Fortran namelist input rejects any name the group being read
+does not declare, and this model reads only `Model, L1` from `VAR_lattice` and
+only `Projector, Theta, Checkerboard, Symm` from `VAR_Model_Generic`. The stock
+file aborts with `Cannot match namelist object name l2` (verified). **Beta and
+Dtau live in `&VAR_DecoratedGraphene` for this model**, not in
+`&VAR_Model_Generic`; a `sed` that hits the wrong group silently runs the wrong
+temperature. L2 and Lattice_type are not read at all (lattice is always L1xL1);
+`N_SUN = 2`, `N_FL = 1` are hard-set in `Ham_Set`.
+
+
 Namelist `Scripts_and_Parameters_files/Start/parameters`:
 
 | group | knobs |

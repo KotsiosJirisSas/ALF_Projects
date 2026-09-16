@@ -20,3 +20,4 @@ testsuite/tests/
 Prog/.echo_compile_mods
 Prog/.parse_parameters
 CLAUDE.local.md
+runs_*/
