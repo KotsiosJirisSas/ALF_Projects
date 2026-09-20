@@ -26,7 +26,11 @@ ham_name = "DecoratedGraphene"
 
 &VAR_lattice               !! Only Model and L1 are read by this Hamiltonian
 Model        = "DecoratedGraphene"
-L1           = 4            ! L1 x L1 unit cells, 3 orbitals each -> Ndim = 3*L1^2
+L1           = 6            ! L1 x L1 unit cells, 3 orbitals each -> Ndim = 3*L1^2
+                            ! KEEP L1 DIVISIBLE BY 3: otherwise the k-mesh has no
+                            ! Dirac point and the charge gap at small V comes out
+                            ! ~3.5x too large (L1=4: 1.164 vs L1=6: 0.332 at
+                            ! U=1.6, V=0.5). L1=8 is still ~2x off. Use 6 or 12.
 /
 
 &VAR_Model_Generic         !! Only these four are read by this Hamiltonian
@@ -39,10 +43,18 @@ Symm         = .F.          ! Symmetric Trotter decomposition
 &VAR_DecoratedGraphene     !! Model parameters. Beta and Dtau live HERE.
 Ham_T      = 1.d0           ! A-B nearest-neighbour hopping (real)
 Ham_Vhyb   = 1.4d0          ! A-X on-site hybridization (real). The control axis.
-Ham_U      = 4.d0           ! Local Hubbard U, equal on A, B and X
+Ham_U      = 1.6d0          ! Local Hubbard U, equal on A, B and X. 1.6 is the
+                            ! paper's value and the SHARP test: at U=4 the
+                            ! honeycomb sector is above its own U_c ~ 3.8, so both
+                            ! ends of the V axis are gapped by ordinary Mott
+                            ! physics regardless of the flat band.
 Ham_Pert   = 0.1d0          ! Trial-wavefunction-only shift on X; projector runs only
 Dtau       = 0.1d0          ! Ltrot = Beta/Dtau
-Beta       = 5.d0           ! Inverse temperature
+Beta       = 20.d0          ! Inverse temperature. NOT 5 at this U: T_MF ~ 0.25-0.3
+                            ! for U=1.6 and the true crossover T* is 2-4x below
+                            ! that, so Beta=5 (T=0.2) sits in the local-moment
+                            ! paramagnet and reproduces the DMFT picture for
+                            ! purely thermal reasons. Beta=5 is fine at U=4.
 /
 
 &VAR_QMC                   !! Engine-side; same namelist as the stock template
