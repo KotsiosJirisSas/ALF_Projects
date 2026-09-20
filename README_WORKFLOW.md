@@ -258,34 +258,73 @@ spin-independent, so a spin-symmetric HS decoupling of U gives
 `M = |M_up|^2 >= 0` by the standard SU(2) block-diagonalisation. Zhang's
 `T^2 = -1` theorem is *not* needed here — that is the kagome argument, forced
 there by the imaginary (3pi/2-flux) hopping which breaks `M_dn = M_up*`.
-Half filling plus bipartiteness adds PHS on top. Doping keeps SU(2) (so keeps
-sign-freeness) but loses PHS.
+Half filling plus bipartiteness adds PHS on top, and PHS is **not** optional:
+with the density-channel decoupling `g` is imaginary, so `M` is complex and
+SU(2) buys only the *square* `det(M)^2` — it takes PHS to force `det(M)` real
+and hence the square positive. Doping therefore reintroduces the sign problem,
+exactly as it does for the doped repulsive Hubbard model generally. (Untested
+here: `Ham_Chem` is not implemented — see the `T_Loc` note in `Ham_Hop`. This
+corrects an earlier claim in this file that doping kept sign-freeness.)
 
-**Sign problem — projector: broken, and structurally so.** Measured L1=4, U=4,
-Theta=5: finite-T `<sign>` = 1 exactly; projector `<sign>` ~ 0.1 and fluctuating
-in sign, with or without `Ham_Pert`; the U=0 projector control is exactly
-sign-free. So the machinery is fine and the cause is interaction-induced: the
-half-filled trial determinant must select N/2 of N *exactly degenerate* zero
-modes, and a generic choice is incompatible with the PHS the sign-freeness rests
-on. Every obvious fix fails, verified numerically:
+**Sign problem — projector: broken, and provably so at this filling.** Measured
+L1=4, U=4, Theta=5: finite-T `<sign>` = 1 exactly; projector `<sign>` ~ 0.1 and
+fluctuating in sign, with or without `Ham_Pert`; the U=0 projector control is
+exactly sign-free.
+
+A real (hence, once squared, positive) projector weight requires the PH image of
+the occupied subspace to be its orthogonal complement:
+
+    P^dag J P = 0,    J = diag(eta_i),   eta = +1 on A,  -1 on B and X
+
+i.e. the occupied subspace must be *isotropic* for the quadratic form `J`. `J`
+is forced to be exactly this: the HS factor `exp(g s (n - 1/2))` is diagonal, so
+`J` must commute with every diagonal matrix and is therefore diagonal itself,
+and `J T J = -T` on the hoppings then fixes its signs up to a global phase. The
+form `J` has signature `(N_A, N_B) = (L^2, 2L^2)`, and a form of signature
+`(p,q)` admits isotropic subspaces of dimension at most `min(p,q)`. Half filling
+needs
+
+    dim P = 3 L^2 / 2   >   L^2 = max isotropic dimension
+
+so **no Slater determinant of any kind satisfies the condition.** Not a
+perturbative statement, not a statement about clever trial Hamiltonians — a
+dimension count, with a factor 3/2 of slack in the wrong direction.
+
+Two corollaries worth keeping:
+
+- The obstruction *is* the sublattice imbalance `N_B - N_A = L^2` — the same
+  number that gives Lieb's `S = N_cell/2`. **The projector sign problem here is
+  the dual of the ferrimagnetism**: the imbalance guaranteeing the ordered
+  moment is the imbalance forbidding a PH-compatible half-filled trial
+  determinant. Neither can be removed without the other.
+- Balanced bipartite lattices (plain honeycomb, square) have `N_A = N_B = N`,
+  need `dim P = N`, and have max isotropic dimension `min(N,N) = N` — *exactly
+  saturated*. That is why the projector works there at all, and why it is fussy
+  about degeneracies at `E_F`: the trial state must be precisely a maximal
+  isotropic subspace, with no slack to spare.
+
+Consistent with this, every constructive attempt fails — now for a reason rather
+than by accident:
 
 - a boundary twist does not lift the flat band at all (it only shifts the
   k-grid; the band is pinned at zero at every k), and generic twist makes H_K
   complex, destroying `M_dn = M_up*`;
 - an on-site term on A does nothing — `psi_A = 0`;
-- any translationally invariant on-site term gives energies depending only on
-  `|f(k)|^2`, so symmetry-related k stay degenerate and E_F lands inside a
-  multiplet;
-- **structural no-go:** PHS-preserving perturbations are real A<->{B,X}
-  hoppings, and `psi_A = 0` makes `<flat|dH|flat>` vanish identically for all of
-  them. Degeneracy-lifting and PHS are mutually exclusive, enforced by the same
-  `psi_A = 0` that creates the flat band.
+- *any* on-site term is PH-**even** (`J` is diagonal, so it commutes with every
+  diagonal matrix) and so breaks `J H_T J = -H_T` outright. A **staggered**
+  on-site term restores that only in combination with a translation, and the HS
+  field breaks translation symmetry configuration by configuration — which makes
+  the ensemble average real without making any individual weight real. That is a
+  phase problem, not sign-freeness;
+- a trial Hamiltonian built at `Ham_Vhyb = 0` is doubly doomed: X decouples, so
+  every occupied X orbital is its own PH partner and `J` maps it to itself
+  rather than to an empty orbital.
 
-**=> run finite-T only.** Only untried route: PHS maps E=0 to E=0, i.e. acts
-within the zero-mode manifold taking occupied to unoccupied, so a trial
-determinant whose occupied N/2 subspace maps exactly onto its orthogonal
-complement under PH might restore the sign. That is constructive linear algebra
-on the manifold, not a perturbation search.
+**=> run finite-T only, permanently.** This closes the question. The "untried
+route" previously recorded here — constructing a determinant whose occupied
+subspace maps onto its complement under PH — is precisely what the dimension
+count rules out. Reaching T = 0 means the `Beta ~ L^2` ladder of section 6, not
+the projector.
 
 **ALF implementation.** `N_FL = 1`, `N_SUN = 2` — spin carried as an SU(N)
 colour, ~2.5x faster than the old `N_FL = 2`. Hopping is built through the

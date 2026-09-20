@@ -61,14 +61,31 @@ esac
 # Namelist group each one lives in -- DO NOT move entries between these two
 # arrays. Beta and Dtau are in VAR_DecoratedGraphene for this model, NOT in
 # VAR_Model_Generic, and L2/Lattice_type are not read at all (lattice is L1xL1).
+# L1 MUST BE DIVISIBLE BY 3: otherwise the k-mesh contains no Dirac point, and
+# the charge gap at small V is overestimated by ~3.5x (L1=4: 1.164 vs L1=6:
+# 0.332 at U=1.6, V=0.5). L1=8 is still ~2x off -- it is divisibility, not size.
+# 6 and 12 are also even, which the projector would need. Equal-time quantities
+# are unaffected. See Prog/Hamiltonians/DecoratedGraphene_meanfield.py section 4.
+#
+# U = 1.6 (the paper's value) is the PRIMARY target, not U = 4: at U = 4 the
+# honeycomb sector is already above its own U_c ~ 3.8, so both ends of the V
+# axis are gapped by ordinary Mott physics whatever the flat band does, and the
+# charge-gap test passes for the wrong reason. At U = 1.6 nothing gaps the A-B
+# sector except flat-band magnetism, so the test is sharp.
+#
+# Beta = 20, NOT 5: T_MF ~ 0.25-0.3 at U = 1.6 and the true crossover T* is a
+# factor 2-4 below that, so Beta = 5 (T = 0.2) sits in the local-moment
+# paramagnet -- the regime where DMFT is at its BEST -- and would reproduce the
+# DMFT picture for purely thermal reasons. At U = 4, Beta = 5 is fine (T_MF ~
+# 0.85), which is why the existing U = 4 runs stand as a reference.
 declare -A param_defaults=(
-    [L1]="6"                # VAR_lattice          Ndim = 3*L1^2
+    [L1]="6"                # VAR_lattice          Ndim = 3*L1^2; keep 3 | L1
     [Ham_T]="1.d0"          # VAR_DecoratedGraphene  A-B hopping
     [Ham_Vhyb]="1.4d0"      # VAR_DecoratedGraphene  A-X hybridization: THE control axis
-    [Ham_U]="4.d0"          # VAR_DecoratedGraphene  Hubbard U on A, B and X alike
+    [Ham_U]="1.6d0"         # VAR_DecoratedGraphene  Hubbard U on A, B and X alike
     [Ham_Pert]="0.1d0"      # VAR_DecoratedGraphene  trial-wavefunction only (projector)
     [Dtau]="0.1d0"          # VAR_DecoratedGraphene
-    [Beta]="10.d0"          # VAR_DecoratedGraphene
+    [Beta]="20.d0"          # VAR_DecoratedGraphene  see the note above
     [Theta]="10.d0"         # VAR_Model_Generic    projector only
     [NSweep]="128"          # VAR_QMC              per rank, before rank scaling
     [NBin]="256"            # VAR_QMC
@@ -87,8 +104,14 @@ declare -A param_group=(
 # -------- 4. Parameter sweep  <<< EDIT HERE >>> ----------------------------
 # Any 1-3 names from param_defaults. The V sweep is the physics axis: D_A,D_B,D_X
 # vs Ham_Vhyb at fixed U locates V*, the X->B moment swap. Do that before Ltau=1.
+#
+# The grid is deliberately dense in 1.2-1.7 and sparse outside. The
+# non-interacting flat-band weights put the crossing at V* = 1.422 (essentially
+# L1-independent), HF puts it at 1.448 for U=1.6 and 1.542 for U=4, and the
+# U=4 DQMC measured ~1.4 -- so the whole discrimination happens inside that
+# window, and it is also where the Ltau=1 charge gap will need resolving.
 varying_params=("Ham_Vhyb")
-param_values_var_1=("0.2d0" "0.6d0" "1.0d0" "1.4d0" "1.8d0" "2.2d0")
+param_values_var_1=("0.6d0" "1.0d0" "1.2d0" "1.4d0" "1.5d0" "1.6d0" "2.0d0" "2.6d0")
 param_values_var_2=()
 param_values_var_3=()
 
@@ -107,6 +130,29 @@ DEFAULT_RANKS=16
 [[ -d "$TEMPLATE_DIR" ]] || { echo "Error: template dir $TEMPLATE_DIR not found" >&2; exit 1; }
 [[ -f "$TEMPLATE_DIR/parameters" && -f "$TEMPLATE_DIR/seeds" ]] || {
     echo "Error: template needs both 'parameters' and 'seeds'" >&2; exit 1; }
+
+# L1 divisible by 3, so the k-mesh contains the Dirac points. Without them the
+# charge gap at small V is ~3.5x too large and the error is silent -- the run
+# completes and the numbers look plausible. Warn rather than abort, since
+# equal-time quantities are unaffected and a deliberate L1=4 comparison is fair.
+check_L1_mesh() {
+    local l1_list=("$@")
+    local bad=()
+    for l in "${l1_list[@]}"; do (( l % 3 != 0 )) && bad+=("$l"); done
+    if (( ${#bad[@]} )); then
+        echo "WARNING: L1 = ${bad[*]} not divisible by 3 -- no Dirac point in the" >&2
+        echo "         k-mesh. Equal-time observables are fine, but the Ltau=1"    >&2
+        echo "         charge gap is badly overestimated at small V. Use 6 or 12." >&2
+    fi
+}
+if [[ " ${varying_params[*]} " == *" L1 "* ]]; then
+    idx=1; for p in "${varying_params[@]}"; do
+        [[ "$p" == "L1" ]] && break; ((idx++)); done
+    declare -n l1vals="param_values_var_${idx}"
+    check_L1_mesh "${l1vals[@]}"
+else
+    check_L1_mesh "${param_defaults[L1]}"
+fi
 
 # Grid consistency: one non-empty value list per varying parameter, and every
 # name must exist in param_defaults (a typo here would otherwise sweep nothing).
