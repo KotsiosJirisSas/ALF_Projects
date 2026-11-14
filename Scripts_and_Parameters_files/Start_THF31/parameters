@@ -1,0 +1,64 @@
+!=======================================================================================
+!  ALF input for the THF31 model (Model I, 3+1).
+!  See Prog/Hamiltonians/Hamiltonian_THF31_smod.F90 for the Hamiltonian and conventions, and
+!  THF_AND_DMFT/code/alf_bench/bench.py for the exact benchmarks (U=0 and ED).
+!  Read namelists:  VAR_lattice (Model, Lattice_type, L1, L2),
+!                   VAR_THF31 (model parameters, Dtau, Beta, Projector, Symm).
+!  N_SUN = 2, N_FL = 1 are fixed in Ham_Set.  Finite temperature only (Projector = .F.).
+!  Half filling = Ham_chem = 0 (sign-free for Ham_U, Ham_Uc1a, Ham_Uc1b >= 0).
+!  Use L1, L2 >= 2 for physics runs (1 is allowed, for ED tests only).
+!=======================================================================================
+
+&VAR_ham_name
+ham_name = "THF31"
+/
+
+&VAR_lattice
+Model        = "THF31"
+Lattice_type = "THF31"        ! value irrelevant
+L1           = 6
+L2           = 6
+/
+
+&VAR_THF31
+Ham_Td    = 1.d0            ! a0-b0 hopping t_d
+Ham_Tp    = 2.d0            ! p-b0 hopping t_p (lambda = t_p/t_d)
+Ham_chem  = 0.d0            ! chemical potential (0 = half filling)
+Ham_U     = 2.d0            ! on-site U/2 (n-1)^2 on every orbital
+Ham_Uc1a  = 0.d0            ! cluster@1a  U_c/2 Q^2 (corner orbitals weight 1, faces 1/2)
+Ham_Uc1b  = 0.d0            ! cluster@1b  U_c/2 Q^2 (b0 weight 1, faces 1/2)
+Dtau      = 0.05d0          ! Ltrot = Beta/Dtau
+Beta      = 5.d0            ! inverse temperature
+Projector = .F.             ! must be .F.
+Symm      = .T.             ! symmetric Trotter decomposition
+/
+
+&VAR_QMC                   !! Engine-side; same namelist as the stock template
+Nwrap                = 10   ! Green functions recomputed from scratch every Nwrap*Dtau
+NSweep               = 20   ! Sweeps per bin
+NBin                 = 5    ! Number of bins
+Ltau                 = 0    ! 1 for time-displaced (orbital-resolved Green, SpinZ, Den)
+LOBS_ST              = 0
+LOBS_EN              = 0
+CPU_MAX              = 0.0  ! Stop after CPU_MAX hours; 0 = stop after NBin bins
+Propose_S0           = .F.
+Global_moves         = .F.
+N_Global             = 1
+Global_tau_moves     = .F.
+N_Global_tau         = 1
+Nt_sequential_start  = 0
+Nt_sequential_end    = -1
+Langevin             = .F.
+Delta_t_Langevin_HMC = 0.01
+Max_Force            = 1.5
+HMC                  = .F.
+N_HMC_sweeps         = 1
+Leapfrog_steps       = 0
+Amplitude            = 1.d0
+/
+
+&VAR_errors                !! Analysis only
+n_skip  = 1
+N_rebin = 1
+N_Cov   = 0
+/
