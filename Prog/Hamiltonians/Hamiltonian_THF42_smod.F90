@@ -146,6 +146,8 @@
       Integer, allocatable :: Cl_P(:,:,:)
       Real (Kind=Kind(0.d0)), allocatable :: Cl_W(:,:,:)
       Real (Kind=Kind(0.d0)) :: Ham_Ucl(N_cl_types)
+      ! V_diag(I) = V_II = Ham_U + sum_{clusters c containing I} U_c w_I^2   (for the SigmaG observable)
+      Real (Kind=Kind(0.d0)), allocatable :: V_diag(:)
 
     contains
 
@@ -207,6 +209,7 @@
           ! Setup the cluster charges and the interaction
           Call  Ham_Clusters
           Call  Ham_V
+          Call  Ham_Vdiag
 
 #ifdef MPI
           If (Irank_g == 0) then
@@ -457,6 +460,30 @@
 
 !--------------------------------------------------------------------
 !> @brief
+!> Diagonal of the interaction matrix V of H_V = 1/2 sum_IJ V_IJ (n_I-1)(n_J-1),
+!>    V_IJ = Ham_U delta_IJ + sum_{nc,R} Ham_Ucl(nc) w_I w_J  (I,J in cluster (nc,R), merged weights).
+!--------------------------------------------------------------------
+        Subroutine Ham_Vdiag
+
+          Implicit none
+
+          Integer :: nc, I, n
+
+          Allocate(V_diag(Ndim))
+          V_diag = Ham_U
+          Do nc = 1,N_cl_types
+             If (Ham_Ucl(nc) == 0.d0) cycle
+             Do I = 1,Latt%N
+                Do n = 1,Cl_N(nc)
+                   V_diag(Cl_P(nc,I,n)) = V_diag(Cl_P(nc,I,n)) + Ham_Ucl(nc)*Cl_W(nc,I,n)**2
+                Enddo
+             Enddo
+          Enddo
+
+        end Subroutine Ham_Vdiag
+
+!--------------------------------------------------------------------
+!> @brief
 !> Specifiy the equal time and time displaced observables
 !--------------------------------------------------------------------
         Subroutine  Alloc_obs(Ltau)
@@ -510,7 +537,7 @@
 
           If (Ltau == 1) then
              ! time-displaced correlators
-             Allocate ( Obs_tau(3) )
+             Allocate ( Obs_tau(4) )
              Do I = 1,Size(Obs_tau,1)
                 select case (I)
                 case (1)
@@ -519,6 +546,8 @@
                    Channel = 'PH'; Filename = "SpinZ"
                 case (3)
                    Channel = 'PH'; Filename = "Den"
+                case (4)
+                   Channel = 'P' ; Filename = "SigmaG"   ! Sigma * Green, for the F self-energy estimator
                 case default
                    Write(6,*) ' Error in Alloc_obs '
                 end select
@@ -667,7 +696,94 @@
           Call Predefined_Obs_tau_Green_measure  ( Latt, Latt_unit, List, NT, GT0,G0T,G00,GTT, N_SUN, ZS, ZP, Obs_tau(1) )
           Call Predefined_Obs_tau_SpinSUN_measure( Latt, Latt_unit, List, NT, GT0,G0T,G00,GTT, N_SUN, ZS, ZP, Obs_tau(2) )
           Call Predefined_Obs_tau_Den_measure    ( Latt, Latt_unit, List, NT, GT0,G0T,G00,GTT, N_SUN, ZS, ZP, Obs_tau(3) )
+          Call Obs_tau_SigmaG_measure            ( NT, GT0, GTT, ZS, ZP, Obs_tau(4) )
 
         end Subroutine OBSERT
+
+!--------------------------------------------------------------------
+!> @brief
+!> Time-displaced observable for the F (equation-of-motion) self-energy estimator.
+!> @details
+!> With Gamma_I = [c_I, H_V] and F(tau) = -<T Gamma_I(tau) c^dag_J(0)>, one has Sigma(iv) G(iv) = F(iv).
+!> For one field configuration Wick's theorem gives F(tau) = M(tau) G(tau) exactly, with
+!>    M_IJ = delta_IJ [ sum_L V_IL (nbar_L - 1) + V_II/2 ] - V_IJ rho_IJ,
+!>    rho_IJ = <c^dag_J c_I>_tau = delta_IJ - GTT(I,J),   nbar_L = N_SUN rho_LL.
+!> Stored (in the convention of "Green", which stores GT0 = -G):  SigmaG = M * GT0  (= -F),
+!> so that Sigma(k,iv) = SigmaG(k,iv) * Green(k,iv)^{-1}  (orbital matrices).
+!> See "Estimator for THF31/THF42" in the THF_AND_DMFT notes; checked by code/alf_bench/f_estimator_check.py.
+!--------------------------------------------------------------------
+        Subroutine Obs_tau_SigmaG_measure(NT, GT0, GTT, ZS, ZP, Obs)
+
+          Implicit none
+
+          Integer,                   Intent(In)    :: NT
+          Complex (Kind=Kind(0.d0)), Intent(In)    :: GT0(Ndim,Ndim,N_FL), GTT(Ndim,Ndim,N_FL), ZS, ZP
+          Type (Obser_Latt),         Intent(inout) :: Obs
+
+          ! Local
+          Complex (Kind=Kind(0.d0)), allocatable :: X(:,:), Zd(:), Znbar(:)
+          Complex (Kind=Kind(0.d0)) :: ZQ, Zrho
+          Integer :: I, J, nc, R, n, m, In, Im, no_I, no_J, imj
+
+          ! Count and average sign
+          If (NT == 0 ) then
+             Obs%N        = Obs%N + 1
+             Obs%Ave_sign = Obs%Ave_sign + real(ZS,kind(0.d0))
+          endif
+
+          Allocate(X(Ndim,Ndim), Zd(Ndim), Znbar(Ndim))
+
+          ! nbar_I = N_SUN rho_II;  Hartree + contact part of the diagonal of M (on-site U)
+          Do I = 1,Ndim
+             Znbar(I) = dble(N_SUN)*(1.d0 - GTT(I,I,1))
+             Zd(I)    = Ham_U*(Znbar(I) - 1.d0) + 0.5d0*V_diag(I)
+          Enddo
+          ! Hartree part of the clusters: Zd(I) += U_c w_I Q_c,  Q_c = sum_m w_m (nbar_m - 1)
+          Do nc = 1,N_cl_types
+             If (Ham_Ucl(nc) == 0.d0) cycle
+             Do R = 1,Latt%N
+                ZQ = cmplx(0.d0, 0.d0, kind(0.D0))
+                Do m = 1,Cl_N(nc)
+                   ZQ = ZQ + Cl_W(nc,R,m)*(Znbar(Cl_P(nc,R,m)) - 1.d0)
+                Enddo
+                Do n = 1,Cl_N(nc)
+                   Zd(Cl_P(nc,R,n)) = Zd(Cl_P(nc,R,n)) + Ham_Ucl(nc)*Cl_W(nc,R,n)*ZQ
+                Enddo
+             Enddo
+          Enddo
+
+          ! X = M * GT0:  diagonal part, including the on-site exchange -U rho_II
+          Do I = 1,Ndim
+             X(I,:) = (Zd(I) - Ham_U*(1.d0 - GTT(I,I,1)))*GT0(I,:,1)
+          Enddo
+          ! Cluster exchange: -U_c w_n w_m rho_{nm} GT0(m,:)
+          Do nc = 1,N_cl_types
+             If (Ham_Ucl(nc) == 0.d0) cycle
+             Do R = 1,Latt%N
+                Do n = 1,Cl_N(nc)
+                   In = Cl_P(nc,R,n)
+                   Do m = 1,Cl_N(nc)
+                      Im   = Cl_P(nc,R,m)
+                      Zrho = -GTT(In,Im,1)
+                      If (In == Im) Zrho = Zrho + 1.d0
+                      X(In,:) = X(In,:) - Ham_Ucl(nc)*Cl_W(nc,R,n)*Cl_W(nc,R,m)*Zrho*GT0(Im,:,1)
+                   Enddo
+                Enddo
+             Enddo
+          Enddo
+
+          ! Accumulate as a lattice correlation function, exactly as Predefined_Obs_tau_Green_measure
+          Do I = 1,Ndim
+             no_I = List(I,2)
+             Do J = 1,Ndim
+                no_J = List(J,2)
+                imj  = Latt%imj(List(I,1),List(J,1))
+                Obs%Obs_Latt(imj,NT+1,no_I,no_J) = Obs%Obs_Latt(imj,NT+1,no_I,no_J) + X(I,J)*ZP*ZS
+             Enddo
+          Enddo
+
+          Deallocate(X, Zd, Znbar)
+
+        end Subroutine Obs_tau_SigmaG_measure
 
     end submodule ham_THF42_smod

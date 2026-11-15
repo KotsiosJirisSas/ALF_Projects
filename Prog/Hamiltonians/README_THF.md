@@ -41,7 +41,19 @@ THF42 is THF31 with two orbitals (a3, b1 at the corner) and five bonds added. Ev
 * **Equal time** (and time-displaced if `Ltau = 1`): orbital-resolved `Green`, `SpinZ` (= SU(2) spin, N_SUN = 2)
   and `Den`, via `Predefined_Obs`. The normalisation factors are those of `README_DecoratedGraphene.md`
   (same routines, N_SUN = 2). The correlators are stored in k space.
-* The self-energy (F-estimator) is not implemented yet.
+* **Time displaced `SigmaG`** (with `Ltau = 1`) is the equation-of-motion ("F") estimator of the self-energy.
+  - Definition: with Γ_I = [c_I, H_V], one has Σ(iν) G(iν) = 𝓕(iν), where 𝓕(τ) = −⟨T Γ_I(τ) c†_J(0)⟩.
+  - Per field configuration Wick's theorem gives 𝓕 = M G exactly, with
+    M_IJ = δ_IJ [Σ_L V_IL (n̄_L − 1) + V_II/2] − V_IJ ρ_IJ, ρ = 1 − GTT and n̄ = N_SUN ρ_LL.
+    V_IJ = Ham_U δ_IJ + Σ_clusters U_c w_I w_J.
+  - Stored as `SigmaG = M·GT0`, in the convention of `Green` (which stores GT0 = −G). So, orbital matrices at each k:
+    Σ(k,iν) = SigmaG(k,iν) · Green(k,iν)⁻¹.
+  - Σ_HF = ⟨M⟩. Fourier-transform both quantities to Matsubara frequencies with the same quadrature.
+  - Exact check, with no statistics, on any run: `code/alf_bench/sigmag_selfcheck.py`. It tests
+    SigmaG(0) + SigmaG(β) = M[1 − Green(0)], which holds per configuration. It holds to ≤ 3·10⁻¹⁴ on THF31 2×1, THF42 1×1 and THF42 2×2.
+  - Derivation and ED check of the identity: the THF_AND_DMFT notes ("Estimator for THF31/THF42") and
+    `code/alf_bench/f_estimator_check.py`.
+  - Still to do: validation of Σ against ED on small clusters at small β.
 
 ## Templates and validation
 * Parameter templates: `Scripts_and_Parameters_files/Start_THF31`, `Start_THF42`.
