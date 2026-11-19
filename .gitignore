@@ -21,3 +21,6 @@ Prog/.echo_compile_mods
 Prog/.parse_parameters
 CLAUDE.local.md
 runs_*/
+hydra_DecoratedGraphene_runs.sh
+DataAnalysis/*
+Results/*

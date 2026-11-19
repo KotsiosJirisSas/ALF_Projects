@@ -46,7 +46,7 @@ Beta       = 5.d0           ! Inverse temperature
 /
 
 &VAR_QMC                   !! Engine-side; same namelist as the stock template
-Nwrap                = 10   ! Green functions recomputed from scratch every Nwrap*Dtau
+Nwrap                = 5   ! Green functions recomputed from scratch every Nwrap*Dtau
 NSweep               = 20   ! Sweeps per bin, PER RANK (see the script's rank scaling)
 NBin                 = 5    ! Number of bins. Under MPI each written bin is the
                             ! AVERAGE over ranks, so bin count does not grow with ranks

@@ -30,7 +30,11 @@ set -euo pipefail
 ALF_DIR="${ALF_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 TEMPLATE_DIR="${TEMPLATE_DIR:-$ALF_DIR/Scripts_and_Parameters_files/Start_DecoratedGraphene}"
 ALF_BIN="$ALF_DIR/Prog/ALF.out"
-MEMORY=0.5                      # GB per rank; DQMC here is <1 GB (Green ~9 MB at Ndim=768)
+# Memory is computed per run in section 8: ALF's dominant allocation is the UDV
+# stabilization storage, Nstm * 32 * Ndim^2 bytes, with Nstm = Beta/(Dtau*Nwrap)
+# and Ndim = 3*L1^2. Measured 140 MB at L1=10, Beta=20, Nwrap=5; it reaches
+# 1.9 GB at L1=16, Beta=100, Nwrap=10, and scales as 1/Nwrap.
+MEMORY_FLOOR=0.5                # GB per rank, minimum
 
 # -------- 2. Options -------------------------------------------------------
 MODE="finite"
@@ -65,14 +69,14 @@ declare -A param_defaults=(
     [L1]="6"                # VAR_lattice          Ndim = 3*L1^2
     [Ham_T]="1.d0"          # VAR_DecoratedGraphene  A-B hopping
     [Ham_Vhyb]="1.4d0"      # VAR_DecoratedGraphene  A-X hybridization: THE control axis
-    [Ham_U]="4.d0"          # VAR_DecoratedGraphene  Hubbard U on A, B and X alike
+    [Ham_U]="1.4d0"          # VAR_DecoratedGraphene  Hubbard U on A, B and X alike
     [Ham_Pert]="0.1d0"      # VAR_DecoratedGraphene  trial-wavefunction only (projector)
     [Dtau]="0.1d0"          # VAR_DecoratedGraphene
     [Beta]="10.d0"          # VAR_DecoratedGraphene
     [Theta]="10.d0"         # VAR_Model_Generic    projector only
     [NSweep]="128"          # VAR_QMC              per rank, before rank scaling
     [NBin]="256"            # VAR_QMC
-    [Ltau]="0"              # VAR_QMC              1 = charge gap (expensive)
+    [Ltau]="1"              # VAR_QMC              1 = charge gap (expensive)
 )
 declare -A param_group=(
     [L1]="VAR_lattice"
@@ -87,16 +91,20 @@ declare -A param_group=(
 # -------- 4. Parameter sweep  <<< EDIT HERE >>> ----------------------------
 # Any 1-3 names from param_defaults. The V sweep is the physics axis: D_A,D_B,D_X
 # vs Ham_Vhyb at fixed U locates V*, the X->B moment swap. Do that before Ltau=1.
-varying_params=("Ham_Vhyb")
-param_values_var_1=("0.2d0" "0.6d0" "1.0d0" "1.4d0" "1.8d0" "2.2d0")
-param_values_var_2=()
-param_values_var_3=()
+varying_params=("Ham_Vhyb" "L1" "Beta")
+param_values_var_1=("0.2d0" "0.6d0" "1.d0" "1.2d0" "1.4d0" "1.6d0" "1.8d0" "2.2d0")
+param_values_var_2=("12")
+param_values_var_3=("5.d0" "10.d0" "20.d0")
 
 # MPI ranks per Beta. Bins are AVERAGED over ranks (observables_mod.F90:425),
 # so ranks buy statistics per bin, not more bins, and NSweep is divided below.
 declare -A mpi_runners_for_beta=(
-    ["5.d0"]=8    ["8.d0"]=16   ["10.d0"]=16  ["12.d0"]=16
-    ["15.d0"]=32  ["20.d0"]=32  ["25.d0"]=32  ["30.d0"]=32
+    ["0.05d0"]=1  ["0.1d0"]=1   ["0.2d0"]=2   ["0.3d0"]=2   ["0.4d0"]=2 
+    ["0.5d0"]=1   ["0.6d0"]=1   ["0.7d0"]=1   ["0.8d0"]=1 ["0.9d0"]=1
+    ["1.d0"]=1    ["2.d0"]=2    
+    ["5.d0"]=8    ["7.5d0"]=8   ["10.d0"]=16   ["12.d0"]=1
+    ["15.d0"]=16  ["20.d0"]=32  ["25.d0"]=32  ["30.d0"]=32
+    ["40.d0"]=8   ["60.d0"]=8   ["80.d0"]=16  ["100.d0"]=16
 )
 DEFAULT_RANKS=16
 
@@ -165,7 +173,8 @@ stamp="$(date +%Y%m%d_%H%M)"
 if [[ -n "$LABEL" ]]; then
   master_dir="runs_${LABEL}"
 else
-  master_dir="runs_${MODE}_L${L1_val}_U${param_defaults[Ham_U]//./p}_${stamp}"
+  #master_dir="runs_${MODE}_L${L1_val}_U${param_defaults[Ham_U]//./p}_${stamp}"
+  master_dir="runs_${MODE}_${stamp}"
 fi
 mkdir -p "$master_dir"
 
@@ -230,14 +239,52 @@ for val1 in "${param_values_var_1[@]}"; do
       adjusted_sweeps=$(( ${param_defaults[NSweep]} / mpi_runners ))
       (( adjusted_sweeps < 1 )) && adjusted_sweeps=1
       set_param VAR_QMC NSweep "$adjusted_sweeps" "$namelist_file"
+      # ---- BLAS kernel pin (REQUIRED) -------------------------------------
+      # The cluster's OpenBLAS auto-dispatches by CPU. Its Sapphire Rapids
+      # kernel (Xeon Gold 6430, nodes comp02-comp18) returns wrong complex
+      # GEMM/QR results, which ALF reports as "exceeding the threshold of 10
+      # for G difference" inside the first sweep -- deterministically, at any
+      # L, Beta, V, U or Nwrap. Forcing the Haswell kernel fixes it: 3/3 aborts
+      # with auto-dispatch on comp07/08 vs 3/3 clean with this set.
+      # SkylakeX is likely also safe and faster; test before switching.
+      cat > "$run_dir/job.sh" <<EOF
+#!/bin/bash
+export OPENBLAS_CORETYPE=Haswell
+export OPENBLAS_NUM_THREADS=1
+export OMP_NUM_THREADS=1
+exec $ALF_BIN
+EOF
+      chmod +x "$run_dir/job.sh"
+
+      # ---- memory from the run's own parameters ---------------------------
+      nwrap_val=$(awk -F'[=!]' '/^[[:space:]]*Nwrap[[:space:]]*=/{print $2+0}' "$namelist_file")
+      dtau_val=$(awk -F'[=!]' '/^[[:space:]]*Dtau[[:space:]]*=/{gsub(/[dD]/,"e",$2); print $2+0}' "$namelist_file")
+      l1_val=$(awk -F'[=!]' '/^[[:space:]]*L1[[:space:]]*=/{print $2+0}' "$namelist_file")
+      beta_num=$(echo "$beta_val" | sed 's/[dD]0*$//; s/[dD]/e/')
+      mem_gb=$(awk -v b="$beta_num" -v dt="$dtau_val" -v nw="$nwrap_val" -v l="$l1_val" \
+                   -v lt="${param_defaults[Ltau]}" -v floor="$MEMORY_FLOOR" 'BEGIN{
+          nstm = b/(dt*nw); ndim = 3*l*l
+          gb   = (0.064 + 32*nstm*ndim*ndim/1e9) * 1.5      # 50% headroom
+          if (lt == 1) gb *= 1.4                            # time-displaced storage
+          if (gb < floor) gb = floor
+          printf "%.1f", gb }')
+
+      #echo "[$((submitted+1))/$total_runs] $run_dir"
+      #echo "    ranks=$mpi_runners  NSweep=$adjusted_sweeps/rank  NBin=${param_defaults[NBin]}  Beta=$beta_val  Ltau=${param_defaults[Ltau]}"
+      #if [[ $DRY_RUN -eq 1 ]]; then
+      #  echo "    DRY RUN: addqueue -n $mpi_runners -m $MEMORY -c \"DG $MODE\" $ALF_BIN"
+      #else
+      #  ( cd "$run_dir" && addqueue -n "$mpi_runners" -m "$MEMORY" -c "DG $MODE" "$ALF_BIN" )
+      #fi
 
       echo "[$((submitted+1))/$total_runs] $run_dir"
-      echo "    ranks=$mpi_runners  NSweep=$adjusted_sweeps/rank  NBin=${param_defaults[NBin]}  Beta=$beta_val  Ltau=${param_defaults[Ltau]}"
+      echo "    ranks=$mpi_runners  NSweep=$adjusted_sweeps/rank  NBin=${param_defaults[NBin]}  Beta=$beta_val  Ltau=${param_defaults[Ltau]}  mem=${mem_gb}GB/rank"
       if [[ $DRY_RUN -eq 1 ]]; then
-        echo "    DRY RUN: addqueue -n $mpi_runners -m $MEMORY -c \"DG $MODE\" $ALF_BIN"
+        echo "    DRY RUN: addqueue -n $mpi_runners -m $mem_gb -c \"DG $MODE\" ./job.sh"
       else
-        ( cd "$run_dir" && addqueue -n "$mpi_runners" -m "$MEMORY" -c "DG $MODE" "$ALF_BIN" )
+        ( cd "$run_dir" && addqueue -n "$mpi_runners" -m "$mem_gb" -c "DG $MODE" ./job.sh )
       fi
+
       submitted=$(( submitted + 1 ))
   done
  done

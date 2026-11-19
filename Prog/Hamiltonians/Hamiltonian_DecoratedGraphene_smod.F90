@@ -676,6 +676,7 @@
           ZS = Real(Phase, kind(0.D0)) / Abs(Real(Phase, kind(0.D0)))
           ZS = ZS * Mc_step_weight
 
+          !NOTE this is different than  Plain_Vanilla... should be doing the same thing though
           allocate(GRC(Ndim, Ndim, N_FL))
           Do nf = 1, N_FL
             Do I = 1, Ndim
@@ -736,6 +737,7 @@
                  + Zdocc(no) / dble(Latt%N) * ZP * ZS
           End Do
 
+          !NOTE: So this stupid code literally does this twice........ Check that measured N is twice what it should be
           Do I = 1, Size(Obs_eq, 1)
             Obs_eq(I)%N        = Obs_eq(I)%N + 1
             Obs_eq(I)%Ave_sign = Obs_eq(I)%Ave_sign + Real(ZS, kind(0.d0))
