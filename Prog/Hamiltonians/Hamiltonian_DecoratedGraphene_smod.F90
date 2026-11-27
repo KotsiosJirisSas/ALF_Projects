@@ -761,16 +761,18 @@
           Real    (Kind=Kind(0.d0)), INTENT(IN) :: Mc_step_weight
 
           Complex (Kind=Kind(0.d0)) :: ZP, ZS
-          Integer :: I
 
           ZP = Phase / Real(Phase, kind(0.D0))
           ZS = Real(Phase, kind(0.D0)) / Abs(Real(Phase, kind(0.D0)))
           ZS = ZS * Mc_step_weight
 
-          Do I = 1, Size(Obs_tau, 1)
-            Obs_tau(I)%N        = Obs_tau(I)%N + 1
-            Obs_tau(I)%Ave_sign = Obs_tau(I)%Ave_sign + Real(ZS, kind(0.d0))
-          End Do
+          ! No manual Obs_tau(I)%N / Ave_sign increment here: ObserT is called
+          ! once per time slice NT = 0..Ltrot, and each Predefined_Obs_tau_*
+          ! routine already increments N and Ave_sign itself, at NT == 0 only
+          ! (cf. Hamiltonian_Hubbard_smod). The old per-NT increment made
+          ! N = Ltrot+2 per measurement and divided every *_tau observable by
+          ! Ltrot+2 (sign unaffected). Analysis/py_alf_analysis_orb.py's
+          ! sum-rule normalisation corrects Green_tau taken before this fix.
           Call Predefined_Obs_tau_Green_measure ( Latt, Latt_unit, List, NT, GT0,G0T,G00,GTT, N_SUN, ZS, ZP, Obs_tau(1) )
           Call Predefined_Obs_tau_SpinSUN_measure( Latt, Latt_unit, List, NT, GT0,G0T,G00,GTT, N_SUN, ZS, ZP, Obs_tau(2) )
           Call Predefined_Obs_tau_Den_measure   ( Latt, Latt_unit, List, NT, GT0,G0T,G00,GTT, N_SUN, ZS, ZP, Obs_tau(3) )
