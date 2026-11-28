@@ -401,13 +401,49 @@ def jack_apply(func, jack, *args, **kwargs):
 # ---------------------------------------------------------------------------
 # driver
 # ---------------------------------------------------------------------------
+def _override_errors(directory, N_skip, N_rebin):
+    """Temporarily force n_skip / n_rebin for EVERY observable.
+
+    py_alf reads them from RUN_DIR/parameters (namelist &VAR_errors, or a
+    per-observable namelist such as &Green_tau, which takes precedence).  We
+    set them in &VAR_errors and in every per-observable namelist that defines
+    them, and return a function restoring the file byte for byte.
+    """
+    import f90nml
+    fname = os.path.join(directory, 'parameters')
+    with open(fname, 'rb') as f:
+        original = f.read()
+    nml = f90nml.read(fname)
+    new = {'n_skip': N_skip, 'n_rebin': N_rebin}
+    patch = {}
+    for group in nml:
+        for key, val in new.items():
+            if val is not None and (group == 'var_errors' or key in nml[group]):
+                patch.setdefault(group, {})[key] = int(val)
+    f90nml.patch(fname, patch, fname + '_temp')
+    os.replace(fname + '_temp', fname)
+
+    def restore():
+        with open(fname, 'wb') as f:
+            f.write(original)
+    return restore
+
+
 def analysis(directory, symmetry=None, custom_obs=None, do_tau=True,
              always=False, orb=True, matsubara=None, n_matsubara=16,
              matsubara_obs='Green_tau', sublattice=(1, -1, -1), fix_norm=True,
-             endpoint_correction=True):
+             endpoint_correction=True, N_skip=None, N_rebin=None):
     """py_alf.analysis.analysis + orbital-resolved / Matsubara extras.
 
     The first five arguments are py_alf's, with identical meaning.
+    N_skip, N_rebin : int|None
+        Warm-up bins to drop / bins to combine before the jackknife, for ALL
+        observables (py_alf's part included).  None = take them from
+        RUN_DIR/parameters as usual.  When given, they are written into the
+        parameters file only for the duration of the call (which also makes
+        py_alf redo its part) and the file is restored afterwards.  The
+        values actually used are stored in res.pkl as 'N_skip_used' and
+        'N_rebin_used'.
     orb : bool            orbital-resolved *_tau observables (section 1)
     matsubara : None|'G'|'full'
         None: off.  'G': G(k, i w_n) with errors + all jackknife samples
@@ -420,14 +456,39 @@ def analysis(directory, symmetry=None, custom_obs=None, do_tau=True,
     endpoint_correction : bool  Euler-Maclaurin correction of the trapezoid
     Returns the res.pkl dict.
     """
+    restore = None
+    if N_skip is not None or N_rebin is not None:
+        restore = _override_errors(directory, N_skip, N_rebin)
+    try:
+        return _analysis(directory, symmetry, custom_obs, do_tau, always, orb,
+                         matsubara, n_matsubara, matsubara_obs, sublattice,
+                         fix_norm, endpoint_correction)
+    finally:
+        if restore is not None:
+            restore()
+
+
+def _analysis(directory, symmetry, custom_obs, do_tau, always, orb,
+              matsubara, n_matsubara, matsubara_obs, sublattice, fix_norm,
+              endpoint_correction):
+    from py_alf.ana import Parameters
+    par = Parameters(directory)
+    per_obs = {g: dict(v) for g, v in par._nml.items()
+               if g != 'var_errors' and ('n_skip' in v or 'n_rebin' in v)}
+    print(f"Binning (from &VAR_errors): N_skip = {par.N_skip()},"
+          f" N_rebin = {par.N_rebin()}"
+          + (f"; per-observable overrides: {per_obs}" if per_obs else ""))
     _py_alf_analysis(directory, symmetry=symmetry, custom_obs=custom_obs,
                      do_tau=do_tau, always=always)
     pkl = os.path.join(directory, 'res.pkl')
     with open(pkl, 'rb') as f:
         dic = pickle.load(f)
+    dic['N_skip_used'], dic['N_rebin_used'] = par.N_skip(), par.N_rebin()
     if not do_tau:
         if matsubara:
             print("matsubara requested but do_tau=False: skipped.")
+        with open(pkl, 'wb') as f:
+            pickle.dump(dic, f)
         return dic
 
     with h5py.File(os.path.join(directory, 'data.h5'), 'r') as f:
@@ -488,10 +549,15 @@ def _main(argv):
                    help='skip all time-displaced analysis (as py_alf do_tau=False)')
     p.add_argument('--always', action='store_true',
                    help='redo py_alf analysis even if results are up to date')
+    p.add_argument('--nskip', type=int, default=None,
+                   help='override n_skip for all observables (parameters file restored after)')
+    p.add_argument('--nrebin', type=int, default=None,
+                   help='override N_rebin for all observables (parameters file restored after)')
     a = p.parse_args(argv)
     for d in a.dirs:
         analysis(d, do_tau=not a.no_tau, always=a.always, orb=not a.no_orb,
-                 matsubara=a.matsubara, n_matsubara=a.nmats)
+                 matsubara=a.matsubara, n_matsubara=a.nmats,
+                 N_skip=a.nskip, N_rebin=a.nrebin)
 
 
 if __name__ == '__main__':

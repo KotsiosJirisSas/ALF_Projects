@@ -22,7 +22,25 @@ res = analysis(run_dir, matsubara='full', n_matsubara=16) # + zero/pole diagnost
 ```
 
 All of py_alf's arguments (`symmetry`, `custom_obs`, `do_tau`, `always`) work
-as before. The single extra switch is `matsubara`:
+as before.
+
+**Binning.** By default, skipping and rebinning come from `RUN_DIR/parameters`,
+as in py_alf: `&VAR_errors` (`n_skip`, `N_rebin`), or a per-observable
+namelist such as `&Green_tau`, which takes precedence. To set them in the
+call instead, for every observable (py_alf's part included):
+
+```python
+res = analysis(run_dir, always=True, matsubara='full', N_skip=2, N_rebin=4)
+```
+
+The values are written into `parameters` only for the duration of the call,
+and the file is restored afterwards. The values used are printed and stored as
+`res['N_skip_used']` and `res['N_rebin_used']`. The number of jackknife samples
+is (N_bins - skipped)/N_rebin. If that isn't a whole number, py_alf drops
+the extra bins at the start. Keep about 20 or more samples for ratios like Delta2.
+Command-line equivalent: `--nskip 2 --nrebin 4`.
+
+The switch for the Matsubara part is `matsubara`:
 
 | `matsubara` | adds |
 |---|---|
