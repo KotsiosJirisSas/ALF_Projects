@@ -30,11 +30,13 @@ set -euo pipefail
 ALF_DIR="${ALF_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 TEMPLATE_DIR="${TEMPLATE_DIR:-$ALF_DIR/Scripts_and_Parameters_files/Start_DecoratedGraphene}"
 ALF_BIN="$ALF_DIR/Prog/ALF.out"
+OUTPUT_DIR='/mnt/extraspace/kotssvasiliou/extrashit/DecoratedGraphene_runs'
 # Memory is computed per run in section 8: ALF's dominant allocation is the UDV
 # stabilization storage, Nstm * 32 * Ndim^2 bytes, with Nstm = Beta/(Dtau*Nwrap)
 # and Ndim = 3*L1^2. Measured 140 MB at L1=10, Beta=20, Nwrap=5; it reaches
 # 1.9 GB at L1=16, Beta=100, Nwrap=10, and scales as 1/Nwrap.
 MEMORY_FLOOR=0.5                # GB per rank, minimum
+MEMORY_CAP=80.0                 # Maximum total GB per simulation
 
 # -------- 2. Options -------------------------------------------------------
 MODE="finite"
@@ -69,7 +71,7 @@ declare -A param_defaults=(
     [L1]="6"                # VAR_lattice          Ndim = 3*L1^2
     [Ham_T]="1.d0"          # VAR_DecoratedGraphene  A-B hopping
     [Ham_Vhyb]="1.4d0"      # VAR_DecoratedGraphene  A-X hybridization: THE control axis
-    [Ham_U]="1.4d0"          # VAR_DecoratedGraphene  Hubbard U on A, B and X alike
+    [Ham_U]="1.4d0"         # VAR_DecoratedGraphene  Hubbard U on A, B and X alike
     [Ham_Pert]="0.1d0"      # VAR_DecoratedGraphene  trial-wavefunction only (projector)
     [Dtau]="0.1d0"          # VAR_DecoratedGraphene
     [Beta]="10.d0"          # VAR_DecoratedGraphene
@@ -94,7 +96,7 @@ declare -A param_group=(
 varying_params=("Ham_Vhyb" "L1" "Beta")
 param_values_var_1=("0.2d0" "0.6d0" "1.d0" "1.2d0" "1.4d0" "1.6d0" "1.8d0" "2.2d0")
 param_values_var_2=("12")
-param_values_var_3=("5.d0" "10.d0" "20.d0")
+param_values_var_3=("80.d0")
 
 # MPI ranks per Beta. Bins are AVERAGED over ranks (observables_mod.F90:425),
 # so ranks buy statistics per bin, not more bins, and NSweep is divided below.
@@ -104,7 +106,7 @@ declare -A mpi_runners_for_beta=(
     ["1.d0"]=1    ["2.d0"]=2    
     ["5.d0"]=8    ["7.5d0"]=8   ["10.d0"]=16   ["12.d0"]=1
     ["15.d0"]=16  ["20.d0"]=32  ["25.d0"]=32  ["30.d0"]=32
-    ["40.d0"]=8   ["60.d0"]=8   ["80.d0"]=16  ["100.d0"]=16
+    ["40.d0"]=32   ["60.d0"]=8   ["80.d0"]=64  ["100.d0"]=16
 )
 DEFAULT_RANKS=16
 
@@ -171,10 +173,10 @@ set_param() {
 # -------- 7. Master directory ----------------------------------------------
 stamp="$(date +%Y%m%d_%H%M)"
 if [[ -n "$LABEL" ]]; then
-  master_dir="runs_${LABEL}"
+  master_dir="$OUTPUT_DIR/runs_${LABEL}"
 else
   #master_dir="runs_${MODE}_L${L1_val}_U${param_defaults[Ham_U]//./p}_${stamp}"
-  master_dir="runs_${MODE}_${stamp}"
+  master_dir="$OUTPUT_DIR/runs_${MODE}_${stamp}"
 fi
 mkdir -p "$master_dir"
 
@@ -268,6 +270,11 @@ EOF
           if (lt == 1) gb *= 1.4                            # time-displaced storage
           if (gb < floor) gb = floor
           printf "%.1f", gb }')
+      # Cap memory per rank, keeping MPI ranks unchanged
+      mem_gb=$(awk -v mem="$mem_gb" -v cap="$MEMORY_CAP" \
+                  -v ranks="$mpi_runners" 'BEGIN {
+          if (mem > cap/ranks) mem = int(10*cap/ranks)/10
+          printf "%.1f", mem}')
 
       #echo "[$((submitted+1))/$total_runs] $run_dir"
       #echo "    ranks=$mpi_runners  NSweep=$adjusted_sweeps/rank  NBin=${param_defaults[NBin]}  Beta=$beta_val  Ltau=${param_defaults[Ltau]}"
