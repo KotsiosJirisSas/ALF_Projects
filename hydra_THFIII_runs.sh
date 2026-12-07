@@ -94,6 +94,10 @@ declare -A param_group=(
     [Nwrap]="VAR_QMC"      [NSweep]="VAR_QMC"     [Ltau]="VAR_QMC"
 )
 [[ -n "$LTAU" ]] && param_defaults[Ltau]="$LTAU"
+# Autocorrelation pilots (lambda=2, runs A U=0/Up=3 and B U=Up=3; L=4 beta=8,12 x 1000 sweeps;
+# L=6 beta=8 x 400 sweeps): tau_int <= 1.75 sweeps for Kin, Green(k), S^2, S_sub/S_unif, N_sub,
+# no growth L=4 -> 6; warm-up < ~20 sweeps. NSweep=32 ~ 18 tau_int, N_SKIP=1 bin covers warm-up.
+# Rare heavy-tailed spikes in Pot/S_sub (imaginary-field decoupling): check walker spread.
 NBIN_USE=128                # usable bins per grid point, all walkers pooled
 N_SKIP=1                    # warm-up bins discarded per walker
 
