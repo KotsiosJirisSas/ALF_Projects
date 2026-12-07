@@ -13,7 +13,8 @@
 #   -h, --help
 #
 # Default grid: runs A (Ham_U = 0) and B (Ham_U = Ham_Up = 3) of the notes at lambda = 2
-#   (t_s = t_d = 1, t_p = 0.5, gap 1), L = 8, Beta = 2..12, Dtau = 0.1, Ltau = 1.
+#   (t_s = t_d = 1, t_p = 0.5, gap 1), L = 6, 8, 10, Beta = 1, 2, 4, 6, 8, 10, 12,
+#   Dtau = 0.1, Ltau = 1; NSweep = 32, 256 usable bins, walkers per (L, Beta) <= 64 (section 4).
 #
 # Statistics per grid point (edit section 3):
 #   NSweep     sweeps per bin, per walker -- NOT divided by the walkers
