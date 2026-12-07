@@ -98,22 +98,25 @@ declare -A param_group=(
 # L=6 beta=8 x 400 sweeps): tau_int <= 1.75 sweeps for Kin, Green(k), S^2, S_sub/S_unif, N_sub,
 # no growth L=4 -> 6; warm-up < ~20 sweeps. NSweep=32 ~ 18 tau_int, N_SKIP=1 bin covers warm-up.
 # Rare heavy-tailed spikes in Pot/S_sub (imaginary-field decoupling): check walker spread.
-NBIN_USE=128                # usable bins per grid point, all walkers pooled
+NBIN_USE=256                # usable bins per grid point, all walkers pooled
 N_SKIP=1                    # warm-up bins discarded per walker
 
 # -------- 4. Parameter sweep  <<< EDIT HERE >>> ----------------------------
 # Any 1-3 names from param_defaults.
 varying_params=("L" "Ham_U" "Beta")
-param_values_var_1=("8")
+param_values_var_1=("6" "8" "10")
 param_values_var_2=("0.d0" "3.d0")                       # run A, run B
-param_values_var_3=("2.d0" "4.d0" "6.d0" "8.d0" "12.d0")
+param_values_var_3=("1.d0" "2.d0" "4.d0" "6.d0" "8.d0" "10.d0" "12.d0")
 
-# Walkers (= ranks) per Beta. A sweep costs ~ Beta, so W ~ Beta keeps the wall time per
-# walker roughly equal across Beta. Each walker also pays N_SKIP warm-up bins, so the
-# efficiency is (NBIN_USE/W) / (NBIN_USE/W + N_SKIP): 80% at W = 32 with NBIN_USE = 128.
-declare -A walkers_for_beta=(
-    ["1.d0"]=8   ["2.d0"]=8   ["3.d0"]=12  ["4.d0"]=16
-    ["6.d0"]=24  ["8.d0"]=32  ["10.d0"]=32 ["12.d0"]=48
+# Walkers (= ranks) per (L, Beta), chosen so that all points finish together, capped at 64.
+# Cost model (laptop core, Ltau=1, calibrated at L=6, Beta=8): t_sweep ~ 20 s * (Beta/8) * (L/6)^6.
+# The slowest point, L=10 Beta=12 (~5.7 h/bin), with W=64 runs 4+1 bins ~ 29 h; every other point gets
+# the fewest walkers with (ceil(NBIN_USE/W) + N_SKIP) * NSweep * t_sweep <= 29 h.
+# Total for both U sets: 578 ranks, ~16k core-h (13.7k without warm-up). Rescale with hydra's speed.
+declare -A walkers_for_LB=(
+    ["6,1.d0"]=1   ["6,2.d0"]=1   ["6,4.d0"]=1   ["6,6.d0"]=2   ["6,8.d0"]=2   ["6,10.d0"]=3  ["6,12.d0"]=3
+    ["8,1.d0"]=2   ["8,2.d0"]=3   ["8,4.d0"]=5   ["8,6.d0"]=7   ["8,8.d0"]=10  ["8,10.d0"]=13 ["8,12.d0"]=15
+    ["10,1.d0"]=5  ["10,2.d0"]=9  ["10,4.d0"]=19 ["10,6.d0"]=29 ["10,8.d0"]=43 ["10,10.d0"]=52 ["10,12.d0"]=64
 )
 DEFAULT_WALKERS=16
 
@@ -230,7 +233,7 @@ for val1 in "${param_values_var_1[@]}"; do
       if [[ -n "$WALKERS_OVERRIDE" ]]; then
         W="$WALKERS_OVERRIDE"
       else
-        W="${walkers_for_beta[${val[Beta]}]:-$DEFAULT_WALKERS}"
+        W="${walkers_for_LB[${val[L]},${val[Beta]}]:-$DEFAULT_WALKERS}"
       fi
       nbin_w=$(( (NBIN_USE + W - 1) / W + N_SKIP ))
       set_param VAR_QMC    NBin   "$nbin_w" "$namelist_file"
