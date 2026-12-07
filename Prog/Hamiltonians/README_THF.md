@@ -75,3 +75,42 @@ On 2×1 one cluster term sits 3.9σ off. The local-moment regime of interest may
 * run several independent chains and quote the chain-to-chain scatter;
 * monitor it as U/t grows and T falls;
 * if it degrades, test global or Langevin updates, or an M_z decoupling of the on-site U (N_FL = 2, still sign-free) that keeps the charge decoupling only for the cluster terms.
+
+---
+
+# THFIII — Model III (f = E@1a), on-site Hubbard with U_p ≠ U
+
+Added on branch `THFIIIClaude` (Dec 2026). It is the "Toy model and THF construction" appendix of the notes,
+and it has the same code structure as THF42. The differences are the orbitals and bonds, an orbital-dependent
+on-site U, and no cluster terms.
+
+| no | orbital | position | sublattice |
+|---|---|---|---|
+| 1 | s | (0,0) | L (1a) |
+| 2 | p_x | (0,0) | L (1a) |
+| 3 | p_y | (0,0) | L (1a) |
+| 4 | d_{x²−y²} | (½,½) | L (1b) |
+| 5 | c_x = s | (½,0) | L̃ (2c) |
+| 6 | c_y = s | (0,½) | L̃ (2c) |
+
+* **Hopping:** 12 bonds per cell, `Ham_Ts`, `Ham_Tp`, `Ham_Td`. Each bond is t·f_α(û), with û the unit vector
+  from the L orbital to the 2c site. In the periodic convention this is `hAB_III` in `code/model.py`; in the
+  embedded convention it is the D(k) of the notes. The flat–remote gap is 2 min(t, t_p) at t_s = t_d = t.
+* **Interaction:** H_V = Σ_i U_i/2 (n_i−1)², with U_i = `Ham_Up` on p_x, p_y and `Ham_U` on s, d, c_x, c_y.
+  Sites with U_i = 0 carry no HS field. Sign-free at `Ham_chem = 0`.
+* **Observables:** as THF42. `Pot_parts` = (p orbitals, all others). `SigmaG` uses V_IJ = U_I δ_IJ.
+* **Template:** `Scripts_and_Parameters_files/Start_THFIII` (λ = 2, run A: U = 0, U_p = 3, `Ltau = 1`).
+
+## Validation (7 Dec 2026, `ALF_DIR=~/Projects/ALF_THFIII python3 code/alf_bench/bench.py THFIII`)
+* **Bond list:** Fourier-transforms to `model_III` h(k) to 2·10⁻¹⁶ (`thf_lattice.py`).
+* **U = 0:** 4×4 (β = 5) and 6×6 (β = 10) agree with exact free fermions to ≤ 1·10⁻¹².
+* **U > 0 against ED on 1×1:** β = 2, t_s = 0.8, t_p = 0.5, t_d = 1, four cases (atomic; U = 0 & U_p = 3;
+  U = U_p = 2; U = 1 & U_p = 3), Δτ = 0.1, 0.05, 0.025. ⟨sign⟩ = 1 in every run.
+  - Deviations shrink ∝ Δτ²: in Kin they are 0.014, 0.004, 0.003 for U = U_p = 2, as in THF31/42.
+  - At Δτ = 0.025 every number is within 3σ.
+  - Caveat: on 1×1 the two p–c bonds of each p orbital cancel, so there the p orbitals are isolated atoms.
+    The p hopping is covered by the U = 0 runs; the U_p decoupling by ED.
+* **SigmaG:** the exact identity SigmaG(0) + SigmaG(β) = M[1 − Green(0)] holds to 8·10⁻¹⁵ on 2×2
+  (U = 1, U_p = 3; `sigmag_selfcheck.py <run> III 2 2 1 0 0 3`).
+* **Not yet checked:** the localized-limit sampling issue above (charge decoupling). Run A puts all the
+  interaction on the p orbitals, so monitor chain-to-chain scatter at large β.
