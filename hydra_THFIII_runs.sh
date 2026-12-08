@@ -8,6 +8,9 @@
 #   -w, --walkers N        Force walkers (= MPI ranks) per run (default: table).
 #   -t, --ltau 0|1         Time-displaced observables (Green, SpinZ, Den, SigmaG).
 #   -l, --label NAME       Master-directory label (default: date stamp).
+#   -o, --only "NAMES"     Only these grid points: run-directory names, space or comma
+#                          separated, e.g. "run_L_8_Ham_U_0pd0_Beta_12pd0 run_L_6_Ham_U_0pd0_Beta_4pd0"
+#                          (for resubmitting crashed points under a new --label; fresh seeds).
 #   -n, --dry-run          Build the run tree, print submissions, submit nothing.
 #                          ALWAYS do this first.
 #   -h, --help
@@ -60,12 +63,14 @@ MEMORY_FLOOR=0.5                # GB per rank, minimum
 WALKERS_OVERRIDE=""
 LTAU=""
 LABEL=""
+ONLY=""
 DRY_RUN=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -w|--walkers) WALKERS_OVERRIDE="$2"; shift 2 ;;
     -t|--ltau)    LTAU="$2";             shift 2 ;;
     -l|--label)   LABEL="$2";            shift 2 ;;
+    -o|--only)    ONLY=" ${2//,/ } ";    shift 2 ;;
     -n|--dry-run) DRY_RUN=1;             shift   ;;
     -h|--help)    sed -n '2,50p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "Unknown option: $1  (try --help)" >&2; exit 1 ;;
@@ -180,6 +185,7 @@ mkdir -p "$master_dir"
 n2=${#param_values_var_2[@]}; (( n2 == 0 )) && n2=1
 n3=${#param_values_var_3[@]}; (( n3 == 0 )) && n3=1
 total_runs=$(( ${#param_values_var_1[@]} * n2 * n3 ))
+[[ -n "$ONLY" ]] && total_runs=$(wc -w <<< "$ONLY")
 { echo "# THFIII run set (PARALLEL_PARAMS walkers)"
   echo "date        : $(date)"
   echo "git commit  : $(cd "$ALF_DIR" && git rev-parse --short HEAD 2>/dev/null || echo unknown)"
@@ -187,6 +193,7 @@ total_runs=$(( ${#param_values_var_1[@]} * n2 * n3 ))
   echo "template    : $TEMPLATE_DIR"
   echo "varying     : ${varying_params[*]}"
   echo "grid        : ${param_values_var_1[*]} | ${param_values_var_2[*]:-} | ${param_values_var_3[*]:-}"
+  [[ -n "$ONLY" ]] && echo "only        :$ONLY"
   echo "statistics  : NBIN_USE = $NBIN_USE usable bins, N_SKIP = $N_SKIP per walker"
   echo "defaults    :"
   for k in "${!param_defaults[@]}"; do echo "    $k = ${param_defaults[$k]}"; done
@@ -204,6 +211,9 @@ for val1 in "${param_values_var_1[@]}"; do
       for i in "${!varying_params[@]}"; do
         run_dir+="_${varying_params[$i]}_${var_values[$i]//./p}"
       done
+      if [[ -n "$ONLY" && "$ONLY" != *" ${run_dir##*/} "* ]]; then
+        continue
+      fi
       if [[ -e "$run_dir" ]]; then
         echo "Error: $run_dir exists (use a new --label)" >&2; exit 1
       fi
