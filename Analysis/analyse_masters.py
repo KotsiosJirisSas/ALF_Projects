@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Analyse every simulation under a list of master directories and collect the results.
 
-For each master dir, utils.find_sim_dirs(master) gives the individual simulation
+For each master dir, py_alf.utils.find_sim_dirs(master) lists every folder holding a
+data.h5; PARALLEL_PARAMS walkers Temp_N are mapped to their parent, so each simulation
+(with all its walkers pooled) appears once. Each simulation
 directories (each holding data.h5 or PARALLEL_PARAMS walkers Temp_*/data.h5).
 Each simulation is analysed with py_alf_orb_analysis.analyse_sim (all observables,
 walkers pooled, Sigma_F if Green_tau and SigmaG_tau exist), then written to disk
@@ -42,6 +44,20 @@ from py_alf_orb_analysis import analyse_sim  # noqa: E402
 def group_name(sim_dir):
     """HDF5-safe, readable, unique group name from the simulation path."""
     return re.sub(r'[^A-Za-z0-9_.=+-]+', '__', os.path.abspath(sim_dir).strip('/'))
+
+
+def sim_dirs(master, find_sim_dirs):
+    """Simulation dirs under master: data.h5 folders, Temp_N walkers mapped to their parent."""
+    out, n_raw = [], 0
+    for d in find_sim_dirs(master):
+        n_raw += 1
+        d = os.path.abspath(str(d).rstrip('/'))
+        if re.fullmatch(r'Temp_\d+', os.path.basename(d)):
+            d = os.path.dirname(d)
+        if d not in out:
+            out.append(d)
+    print(f'{master}: {n_raw} data.h5 folders -> {len(out)} simulations', flush=True)
+    return sorted(out)
 
 
 def _is_scalar(v):
@@ -85,17 +101,21 @@ def scalar_row(res, gname, master):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('masters', nargs='+', help='master directories (passed to utils.find_sim_dirs)')
+    p.add_argument('masters', nargs='+', help='master directories (searched with py_alf.utils.find_sim_dirs)')
     p.add_argument('-o', '--out', required=True, help='output stem: writes OUT.h5 and OUT_summary.pkl')
     p.add_argument('--redo', action='store_true', help='recompute simulations already in OUT.h5')
-    p.add_argument('--utils-path', default=None, help='directory containing utils.py, if not importable')
+    p.add_argument('--utils-path', default=None,
+                   help='optional: import a plain utils.py from this directory instead of py_alf.utils')
     a = p.parse_args(argv)
 
-    if a.utils_path:
-        sys.path.insert(0, a.utils_path)
     import h5py
     import pandas as pd
-    import utils
+    if a.utils_path:
+        sys.path.insert(0, a.utils_path)
+        import utils
+    else:
+        from py_alf import utils
+    find_sim_dirs = utils.find_sim_dirs
 
     out_h5, out_pkl = a.out + '.h5', a.out + '_summary.pkl'
     os.makedirs(os.path.dirname(os.path.abspath(out_h5)), exist_ok=True)
@@ -103,9 +123,8 @@ def main(argv=None):
 
     sims = []
     for m in a.masters:
-        found = list(utils.find_sim_dirs(m))
-        print(f'{m}: {len(found)} simulations', flush=True)
-        sims += [(m, os.path.abspath(str(s).rstrip('/'))) for s in found]
+        found = sim_dirs(m, find_sim_dirs)
+        sims += [(m, s) for s in found]
 
     failed = {}
     for i, (master, sim) in enumerate(sims, 1):
