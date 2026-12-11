@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-alf_obs_analysis.py -- model-agnostic analysis of ALF observables.
+py_alf_orb_analysis.py -- model-agnostic analysis of ALF observables.
 
 You give it a dict {observable_name: level} and it reads data.h5 of an ALF run,
 skips/rebins/jackknifes the bins (py_alf conventions: N_skip, N_rebin from the
@@ -30,10 +30,19 @@ transformed quantity.
 
 Conventions
 -----------
-* Matrix element [a, b] of an orbital-resolved observable is ALF's obs[no1=a, no=b].
+* Orbital order. Matrix element [a, b] is ALF's Obs_Latt(.., no_I=a, no_J=b), i.e. for
+  Green_tau  X[a, b](k, tau) = <c_{k,a}(tau) c^dag_{k,b}(0)>  (one spin), with
+  c_k = N^{-1/2} sum_R e^{-ik.R} c_R (unit-cell gauge).  In this order, at U = 0,
+  Green(k, i w) = (i w - h(k))^{-1} with H = sum_k c^dag_k h(k) c_k and
+  h_ab(k) = sum_bonds T e^{+ik.n} -- the matrix that Ham_Set builds.
+  NB: py_alf.read_latt returns the TRANSPOSE ([bin, no1=no_J, no=no_I, ...]); this
+  script swaps it back (spec 'alf_order': True, default).  With 'alf_order': False
+  you get py_alf's raw order, which corresponds to h(k)^T = h(-k) for real hoppings.
+  (Checked on THFIII free_L4: raw py_alf Green_eq = 2 f(h)^T to 3e-14.)
 * Statistics: 'fermion' (w_n = (2n+1) pi/beta) or 'boson' (w_n = 2 n pi/beta).
-  Default: 'fermion' if 'green' is in the observable name (case-insensitive),
-  else 'boson'.
+  Default: 'fermion' if the observable name contains 'green' or 'sigma'
+  (case-insensitive), else 'boson'.  Pass 'stat' explicitly for other fermionic
+  custom observables.
 * Prefactor of the transform: O(i w) = prefactor * int_0^beta e^{i w tau} O(tau).
   Default -1 for fermions (ALF Green_tau = <c(tau) c^dag(0)>, so this gives
   G = 1/(i w - h)), +1 for bosons (chi(i nu) = int e^{i nu tau} chi(tau)).
@@ -53,6 +62,7 @@ or a dict with key 'level' plus any of:
                   positions d_a from the lattice group (default False: ALF's
                   unit-cell gauge)
   bins_tau        bool, level 4 on _tau: also store the tau bins (large!) (default False)
+  alf_order       bool, put the orbital matrix in ALF's (no_I, no_J) order   (default True)
   substract_back  bool, passed to py_alf read_latt                   (default True)
 
 Output
@@ -81,15 +91,20 @@ Level-4 bins file (HDF5), group X:
 
 Usage
 -----
-  from alf_obs_analysis import analyse, load_bins, jack_apply, sigma_from_bins
-  res = analyse(run_dir, {'Green_tau': 'full', 'F_tau': 3, 'Ener_scal': 1},
+  from py_alf_orb_analysis import (analyse, load_bins, jack_apply, sigma_from_bins,
+                                   sigma_F_from_bins)
+  res = analyse(run_dir, {'Green_tau': 'full', 'SigmaG_tau': 'full', 'Ener_scal': 1},
                 out_pkl='analysed_data/run.pkl')
   Jg, att = load_bins(res['Green_tau_bins_file'], 'Green_tau')   # K_iw bins
-  Sigma, Sigma_err, _ = sigma_from_bins(Jg, att['omega'], Hk)   # Hk: (N_k, N_orb, N_orb)
+  Js, _   = load_bins(res['SigmaG_tau_bins_file'], 'SigmaG_tau')
+  # Dyson route; Hk: (N_k, N_orb, N_orb) in ALF order on the k points res['Green_tau_k']
+  Sigma, Sigma_err, _ = sigma_from_bins(Jg, att['omega'], Hk)
+  # equation-of-motion (F) route: Sigma = SigmaG . Green^{-1}, no Hk needed
+  SigmaF, SigmaF_err, _ = sigma_F_from_bins(Js, Jg)
 
-  CLI:  python alf_obs_analysis.py RUN_DIR [RUN_DIR ...] --obs Green_tau=full \
+  CLI:  python py_alf_orb_analysis.py RUN_DIR [RUN_DIR ...] --obs Green_tau=full \
             --obs Ener_scal=1 --out-dir analysed_data
-        python alf_obs_analysis.py --selftest
+        python py_alf_orb_analysis.py --selftest
 """
 
 import argparse
@@ -202,13 +217,15 @@ def parse_spec(name, spec):
     if lev not in (1, 2, 3, 4):
         raise ValueError(f'{name}: level must be 1-4 or mean/orb/freq/full, got {spec!r}')
     d['level'] = lev
-    stat = d.get('stat', 'fermion' if 'green' in name.lower() else 'boson')
+    fermionic = any(t in name.lower() for t in ('green', 'sigma'))
+    stat = d.get('stat', 'fermion' if fermionic else 'boson')
     d['stat'] = stat
     d.setdefault('prefactor', -1.0 if stat == 'fermion' else 1.0)
     d.setdefault('scale', 1.0)
     d.setdefault('r_space', False)
     d.setdefault('orbital_gauge', False)
     d.setdefault('bins_tau', False)
+    d.setdefault('alf_order', True)
     d.setdefault('substract_back', True)
     d.setdefault('n_omega', None)
     return d
@@ -276,6 +293,9 @@ def analyse_obs(directory, name, spec, bins_file=None):
 
     elif name.endswith(('_eq', '_tau')):
         J, _Jb, Js, N_orb, N_tau, dtau, latt = read_latt(directory, name, substract_back=s['substract_back'])
+        if s['alf_order']:
+            J = np.swapaxes(J, 1, 2)                                 # py_alf [no_J, no_I] -> ALF [no_I, no_J]
+        out[f'{name}_alf_order'] = bool(s['alf_order'])
         if len(J) < 2:
             raise RuntimeError(f'{name}: fewer than 2 bins after skip/rebin')
         is_tau = name.endswith('_tau')
@@ -420,6 +440,20 @@ def sigma_from_bins(JG, omega, Hk, mu=0.0):
     return jack_apply(sigma_of_G, JG, omega=omega, Hk=Hk, mu=mu)
 
 
+def sigma_F_of(S, G):
+    """Equation-of-motion self-energy Sigma(k, i w) = S(k, i w) . G(k, i w)^{-1} for one bin,
+    S = SigmaG (= -F), G = Green, both (a, b, N_w, N_k) in ALF order, transformed with the
+    same stat/prefactor. (In py_alf's raw transposed order it would be G^{-1} . S.)"""
+    Sm, Gm = _to_matrix_last(S), _to_matrix_last(G)
+    return _from_matrix_last(Sm @ np.linalg.inv(Gm))
+
+
+def sigma_F_from_bins(JS, JG):
+    """Jackknifed F-estimator self-energy from K_iw bins of SigmaG_tau and Green_tau (same run).
+    Returns (mean, err, bins)."""
+    return jack_apply(sigma_F_of, JS, JG)
+
+
 # --------------------------------------------------------------------------- #
 #  run-level driver
 # --------------------------------------------------------------------------- #
@@ -500,7 +534,7 @@ def _write_fake_run(directory, rng, L=4, beta=10.0, dtau=0.1, Nbins=40, noise=2e
         g = f.create_group(name)
         g.attrs['dtau'] = dtau
         g.attrs['Channel'] = 'P' if 'green' in name.lower() else 'PH'
-        b = bins(obs)
+        b = bins(np.swapaxes(obs, 0, 1))                  # ALF/py_alf raw layout: [no_J, no_I]
         g.create_dataset('obser', data=np.stack([b.real, b.imag], axis=-1))
         g.create_dataset('back', data=np.zeros((Nbins, norb, 2)))
         g.create_dataset('sign', data=sign)
@@ -513,6 +547,7 @@ def _write_fake_run(directory, rng, L=4, beta=10.0, dtau=0.1, Nbins=40, noise=2e
 
     with h5py.File(os.path.join(directory, 'data.h5'), 'w') as f:
         latt_group(f, 'Green_tau', G, 3, N_tau)
+        latt_group(f, 'SigmaG_tau', np.einsum('ac,cbtk->abtk', D, G), 3, N_tau)   # static Sigma = D
         latt_group(f, 'F_tau', chi, 2, N_tau)
         latt_group(f, 'Den_eq', den, 2, 1)
         g = f.create_group('Ener_scal')
@@ -558,7 +593,8 @@ def selftest(tmpdir=None):
     # 2. full pipeline on a fake ALF run
     run = os.path.join(tmpdir, 'fake_run')
     ex = _write_fake_run(run, rng)
-    obs = {'Green_tau': 'full', 'F_tau': {'level': 3, 'r_space': True}, 'Den_eq': 2, 'Ener_scal': 1}
+    obs = {'Green_tau': 'full', 'SigmaG_tau': 'full', 'F_tau': {'level': 3, 'r_space': True},
+           'Den_eq': 2, 'Ener_scal': 1}
     res = analyse(run, obs, out_pkl=os.path.join(tmpdir, 'analysed_data', 'fake_run.pkl'))
     om = res['Green_tau_omega']
     Gw_exact = np.empty((3, 3, len(om), ex['latt'].N), dtype=complex)
@@ -586,6 +622,19 @@ def selftest(tmpdir=None):
     dS = np.abs(S - Dfull)[:, :, :6]                              # low frequencies
     check('jackknifed Sigma = static shift D at low w', np.all(dS < 5 * np.abs(Serr[:, :, :6]) + 1e-3),
           f'max|Sigma-D| = {dS.max():.1e}, typical err {np.median(np.abs(Serr[:, :, :6])):.1e}')
+
+    check('fake h(k) is not symmetric (transpose test is sensitive)',
+          np.abs(ex['Hk0'] - np.swapaxes(ex['Hk0'], 1, 2)).max() > 0.1)
+    ps = parse_spec('SigmaG_tau', 3)
+    check("'SigmaG_tau' defaults to fermion, prefactor -1", ps['stat'] == 'fermion' and ps['prefactor'] == -1.0)
+    JS, _ = load_bins(res['SigmaG_tau_bins_file'], 'SigmaG_tau')
+    SF, SFerr, _ = sigma_F_from_bins(JS, JG)
+    dSF = np.abs(SF - Dfull)
+    check('F route: SigmaG.Green^-1 = static D at all w', np.all(dSF < 5 * np.abs(SFerr) + 1e-3),
+          f'max|Sigma_F-D| = {dSF.max():.1e}')
+    res_raw = analyse_obs(run, 'Green_tau', {'level': 2, 'alf_order': False})
+    check('alf_order=False gives the transpose', np.allclose(res_raw['Green_tau_K'],
+          np.swapaxes(res['Green_tau_K'], 0, 1)))
 
     # bosonic custom observable with r space
     nu = res['F_tau_omega']
